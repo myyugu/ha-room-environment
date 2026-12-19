@@ -38,9 +38,11 @@ class Reliability(unittest.TestCase):
         self.sec=sec
         now=NOW.replace(hour=23 if night else 12)+timedelta(seconds=sec)
         self.s[CFG["temp"]]["last_updated"]=now.isoformat()
+        self.s[CFG["temp"]]["last_reported"]=now.isoformat()
         row=self.room.evaluate(self.c,self.s,now)
         with patch("server.time.time",return_value=now.timestamp()):
-            self.manager.send(self.c,self.room,row,timezone.utc)
+            self.manager.conf["rooms"].setdefault("r1",self.c)
+            self.manager.send(self.c,self.room,row,timezone.utc,"r1",self.manager.generation.get("r1",0))
         row["status"]=self.manager.status(row,self.room)
         return row
 
@@ -58,7 +60,7 @@ class Reliability(unittest.TestCase):
         row=self.tick(360)
         self.assertEqual(row["feedback"]["fan_mode"]["phase"],"recovered")
         self.assertEqual(row["status"],"active")
-        self.assertEqual(self.room.fan_hold,0)
+        self.assertFalse(self.room.commands)
         self.assertEqual(self.calls,[(120,"fan_mode","低风")])
         self.assertEqual(self.tick(420)["fan_reason"],"保持风档")
 
@@ -104,7 +106,8 @@ class Reliability(unittest.TestCase):
         self.broken.add("temperature")
         self.tick(0)
         self.a["current_temperature"]=28
-        row=self.tick(120)
+        self.assertNotIn("set_temperature",self.tick(120))
+        row=self.tick(180)
         self.assertEqual(row["proposal"],26)
         self.assertEqual(row["status"],"active")
         self.assertEqual(len(self.calls),1)
@@ -121,37 +124,70 @@ class Reliability(unittest.TestCase):
         row=self.tick(60,True)
         self.assertEqual(row["feedback"]["temperature"]["phase"],"recovered")
         self.assertEqual(row["feedback"]["fan_mode"]["phase"],"confirmed")
-        self.assertEqual(self.room.hold,0)
+        self.assertFalse(self.room.commands)
 
     def test_night_downgrade_during_temperature_cooldown(self):
         self.a.update(temperature=26,fan_mode="低风")
         self.broken.add("temperature")
-        for t in range(0,301,60):
+        for t in range(0,361,60):
             self.tick(t,True)
         self.a["fan_mode"]="高风"
-        row=self.tick(360,True)
+        row=self.tick(420,True)
+        self.assertEqual([t for t,k,_ in self.calls if k=="temperature"],[0,180,360])
         self.assertEqual(row["feedback"]["temperature"]["phase"],"cooldown")
-        self.assertEqual(self.calls[-1],(360,"fan_mode","低风"))
+        self.assertEqual(self.calls[-1],(420,"fan_mode","低风"))
 
-    def test_external_override_cancels_both_retries(self):
+    def test_third_fan_value_ends_old_request_without_stopping_pi(self):
         self.tick(0)
         self.tick(120)
         self.a.update(temperature=26,fan_mode="中风")
         row=self.tick(180)
-        self.assertTrue(row["manual"])
-        self.assertEqual(row["feedback"]["fan_mode"]["phase"],"overridden")
-        self.assertGreater(self.room.fan_hold,NOW.timestamp()+180)
+        self.assertEqual(row["status"],"active")
+        self.assertEqual(row["feedback"]["fan_mode"]["phase"],"changed")
+        self.assertEqual(row["feedback"]["fan_mode"]["before"],"自动")
         self.assertFalse(self.room.commands)
-        self.tick(300)
-        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.tick(240)["set_temperature"],22)
+        self.a["temperature"]=22
+        self.assertNotIn("set_fan_mode",self.tick(360))
+        self.assertEqual(self.tick(420)["requests"]["fan_mode"]["attempt"],1)
 
-    def test_manual_while_temperature_request_pending(self):
+    def test_third_temperature_value_ends_request_without_freezing(self):
         self.a["temperature"]=26
         self.tick(0)
         self.a["temperature"]=25
-        self.assertEqual(self.tick(60)["status"],"manual")
+        row=self.tick(60)
+        self.assertEqual(row["status"],"active")
+        self.assertEqual(row["feedback"]["temperature"]["phase"],"changed")
         self.assertFalse(self.room.commands)
         self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.tick(120)["requests"]["temperature"]["attempt"],1)
+
+    def test_fan_returns_to_auto_after_confirmation(self):
+        self.tick(0)
+        self.tick(120)
+        self.a["fan_mode"]="低风"
+        self.assertEqual(self.tick(180)["feedback"]["fan_mode"]["phase"],"confirmed")
+        for sec,mode in [(240,"自动"),(300,"中风"),(360,"自动")]:
+            self.a["fan_mode"]=mode
+            self.assertEqual(self.tick(sec)["fan_reason"],"等待换档")
+        self.assertEqual(self.tick(420)["set_fan_mode"],"低风")
+        self.assertEqual(self.calls,[(120,"fan_mode","低风"),(420,"fan_mode","低风")])
+
+    def test_fan_changes_together_with_temperature(self):
+        self.a.update(temperature=25,fan_mode="低风")
+        self.tick(0)
+        self.a.update(temperature=22,fan_mode="自动")
+        row=self.tick(60)
+        self.assertEqual(row["feedback"]["temperature"]["phase"],"confirmed")
+        self.assertEqual(row["fan_reason"],"等待换档")
+        self.assertEqual(self.tick(120)["set_fan_mode"],"低风")
+
+    def test_disabled_fan_ignores_unattributed_speed_changes(self):
+        self.c["fan"]=False
+        self.tick(0)
+        self.a.update(temperature=25,fan_mode="高风")
+        self.tick(120)
+        self.assertEqual(self.calls,[(120,"temperature",22)])
 
     def test_metadata_preserves_controller(self):
         self.save()
@@ -166,9 +202,10 @@ class Reliability(unittest.TestCase):
         self.tick(180)
         self.save(name="Renamed")
         self.assertIs(self.manager.controllers["r1"],self.room)
-        self.assertEqual(self.tick(240)["status"],"manual")
-        self.assertGreater(self.room.fan_hold,NOW.timestamp()+240)
-        self.assertEqual(len(self.calls),1)
+        row=self.tick(240)
+        self.assertEqual(row["status"],"active")
+        self.assertEqual(row["fan_reason"],"等待换档")
+        self.assertEqual(self.calls,[(120,"fan_mode","低风"),(240,"temperature",22)])
 
     def test_mapping(self):
         ctl.check(self.c,self.s)

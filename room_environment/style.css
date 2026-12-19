@@ -31,3 +31,8 @@ legend{font-weight:600}#sources{max-height:200px;overflow:auto;margin-bottom:6px
 @media(max-width:550px){.fields{grid-template-columns:1fr}article,dialog{padding:15px}.actions{gap:6px}.actions button{padding:6px 10px}#overview{padding:14px}#stamp{width:100%}header{margin:0 0 12px}}
 #logs td:nth-last-child(-n+2){white-space:pre-line;min-width:13em;vertical-align:top;line-height:1.55}
 #running{overflow-wrap:anywhere}
+.ecoTime{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding:9px 12px;background:#edf6f2;color:#135849;border-radius:9px;font-size:14px}
+.ecoTime b,#ecoDays{font-variant-numeric:tabular-nums}
+#ecoDays{line-height:1.9;white-space:pre-wrap;color:#205e55}
+.metrics small{display:block}.sensorIssue{color:#994414}
+#inflight{padding:10px 14px;background:#fff1de;color:#844118;border-radius:10px}

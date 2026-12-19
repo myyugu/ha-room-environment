@@ -12,6 +12,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import sampling
+from eco import Ledger
 from controller import Room, DEFAULT, check, quiet, measurement, fan_choices, fan_mapping
 from presence import kind, paired_sources, sources
 
@@ -70,6 +72,13 @@ class Manager:
         CREATE TABLE IF NOT EXISTS log(room TEXT, stamp INTEGER, entry TEXT);
         CREATE INDEX IF NOT EXISTS by_room ON log(room,stamp);
         """)
+        self.db.execute('''CREATE TABLE IF NOT EXISTS delivery(
+            ac TEXT, mode TEXT, kind TEXT, cmd TEXT, PRIMARY KEY(ac,mode,kind))''')
+        self.ledger=Ledger(self.db)
+        self.zone=None
+        self.generation={}
+        self.busy={}
+        self.inflight={}
         stored=self.db.execute("SELECT value FROM prefs WHERE id=1").fetchone()
         self.conf=json.loads(stored[0]) if stored else {"paused":False,"rooms":{},"rev":0}
         for room in self.conf["rooms"].values():
@@ -83,7 +92,10 @@ class Manager:
 
     def public(self):
         with self.lock:
-            return dict(**self.conf,defaults=DEFAULT,rows=dict(self.rows),devices=self.devices,
+            today=datetime.fromtimestamp(time.time(),self.zone).date() if self.zone else None
+            days={k:self.ledger.recent(k,today) for k in self.conf["rooms"]} if today else {}
+            return dict(today=today.isoformat() if today else None,eco_days=days,
+                        inflight=list(self.inflight.values()),**self.conf,defaults=DEFAULT,rows=dict(self.rows),devices=self.devices,
                         error=self.error,last=self.last)
 
     def configure(self,msg):
@@ -110,17 +122,23 @@ class Manager:
                         raise ValueError("该空调已绑定，不能重复控制")
                     rooms[key]=cfg.copy()
                 elif key in rooms and action=="delete":
+                    if rooms[key]["ac"] in self.busy:
+                        raise ValueError("请在本轮处理完成后删除房间")
                     del rooms[key]
-                    with self.db:
-                        self.db.execute("DELETE FROM log WHERE room=?",(key,))
                 elif key in rooms and action=="toggle":
                     rooms[key]["enabled"]=not rooms[key]["enabled"]
                 else:
                     raise ValueError("操作或房间无效")
             new["rev"]+=1
             with self.db:
+                if action=="delete":
+                    self.ledger.delete(key)
+                    self.db.execute("DELETE FROM log WHERE room=?",(key,))
                 self.db.execute("INSERT OR REPLACE INTO prefs VALUES(1,?)",(json.dumps(new),))
             old=self.conf["rooms"].get(key) if action=="save" else None
+            for changed in (rooms if action in ("pause","resume") else [key]):
+                self.generation[changed]=self.generation.get(changed,0)+1
+                self.ledger.forget(changed)
             self.conf=new
             if action in ("pause","resume"):
                 self.controllers.clear()
@@ -141,93 +159,217 @@ class Manager:
                                  (key,int(time.time())-86400))
             return [json.loads(r[0]) for r in rows]
 
-    def send(self,c,ctl,row,zone):
-        for kind,attr,label in (("temperature","temperature","reason"),
-                                ("fan_mode","fan_mode","fan_reason")):
+    def _allowed(self,key,c,generation):
+        if self.stop.is_set():
+            return False
+        active=self.conf["rooms"].get(key)
+        return (self.generation.get(key,0)==generation and not self.conf["paused"]
+                and active is not None and active["enabled"] and active["ac"]==c["ac"])
+
+    def _persist(self,ac,mode,kind,cmd):
+        self.db.execute("INSERT OR REPLACE INTO delivery VALUES(?,?,?,?)",
+                        (ac,mode,kind,json.dumps(cmd)))
+
+    def _recover(self,c,ctl,mode,now):
+        # Survive pause, short disconnects and restart without replaying a write.
+        for kind,raw in self.db.execute("SELECT kind,cmd FROM delivery WHERE ac=? AND mode=?",
+                                         (c["ac"],mode)):
+            cmd=json.loads(raw)
+            if kind=="fan_mode" and not c["fan"]:
+                continue
+            if 0<=now-cmd["at"]<=1800:
+                ctl.commands.setdefault(kind,cmd)
+                if kind=="fan_mode":
+                    ctl.fan_until=max(ctl.fan_until,cmd["at"]+300)
+
+    def send(self,c,ctl,row,zone,key,generation):
+        ac=c["ac"]
+        for kind,attr,label in (("temperature","setting","reason"),("fan_mode","fan","fan_reason")):
             service="set_"+kind
             if service not in row:
                 continue
+            with self.lock:
+                if not self._allowed(key,c,generation):
+                    row[label]="暂停或配置变化，取消"
+                    row["delivery_issue"]=True
+                    continue
             value=row[service]
             stage="复核"
             try:
-                actual=self.call("states/"+c["ac"])
+                actual=self.call("states/"+ac)
                 a=actual.get("attributes",{})
-                if (self.stop.is_set() or actual["state"]!=row["mode"] or
-                        a.get(attr)!=row["setting" if kind=="temperature" else "fan"]):
+                if actual["state"]!=row["mode"] or a.get(kind)!=row[attr]:
                     row[label]="设备状态变化，跳过"
+                    row["delivery_issue"]=True
                     continue
-                if kind=="fan_mode":
-                    if not fan_mapping(c,a) or (
-                        value==c["high"] and quiet(c,datetime.now(zone))):
-                        row[label]="时段或档位变化，跳过"
+                with self.lock:
+                    now=time.time()
+                    if not self._allowed(key,c,generation):
+                        row[label]="暂停或配置变化，取消"
+                        row["delivery_issue"]=True
                         continue
+                    if not sampling.usable_at(row,now) or not -10<=now-row["time"]<=30:
+                        row[label]="采样过期，取消"
+                        row["delivery_issue"]=True
+                        continue
+                    if kind=="fan_mode" and (not fan_mapping(c,a) or
+                            (value==c["high"] and quiet(c,datetime.fromtimestamp(now,zone)))):
+                        row[label]="时段或档位变化，跳过"
+                        row["delivery_issue"]=True
+                        continue
+                    # Dispatch commit point. Pause shares this lock. Only this admitted
+                    # operation may finish after pause, never the next operation.
+                    stage="登记"
+                    ctl.record(row,kind,value,now)
+                    cmd=ctl.commands[kind]
+                    with self.db:
+                        self._persist(ac,row["mode"],kind,cmd)
+                    self.inflight[ac]=dict(room=key,kind=kind,value=value,at=int(now))
                 stage="调用"
-                self.call("services/climate/"+service,{"entity_id":c["ac"],kind:value})
-                sent=time.time()
-                ctl.record(row,kind,value,sent)
+                self.call("services/climate/"+service,{"entity_id":ac,kind:value})
                 if kind=="fan_mode":
-                    ctl.fan_until=sent+300
+                    with self.lock:
+                        ctl.fan_until=time.time()+300
                 row[label]="已请求 "+str(value)+("°C" if kind=="temperature" else "")
                 row[service+"_sent"]=True
-                print("climate", service, "requested",flush=True)
             except Exception as exc:
-                # Only carry a known status or class into the room log, never a raw response.
                 detail=str(exc) if re.fullmatch(r"HA HTTP [0-9]{3}",str(exc)) else type(exc).__name__
                 error=stage+"失败 · "+detail
-                ctl.record(row,kind,value,time.time(),error)
                 row[label]=error
-                print("climate",service,type(exc).__name__,flush=True)
+                row["delivery_issue"]=True
+                with self.lock:
+                    if stage=="调用":
+                        ctl.fail(cmd,time.time(),error)
+                        if isinstance(exc,(TimeoutError,ConnectionError)):
+                            cmd["retry_at"]=max(cmd["retry_at"],cmd["at"]+180)
+                        row["requests"][kind]=cmd.copy()
+                        with self.db:
+                            self._persist(ac,row["mode"],kind,cmd)
+                    elif stage=="复核":
+                        ctl.record(row,kind,value,time.time(),error)
+                    else:
+                        ctl.commands.pop(kind,None)
+                        raise
+            finally:
+                with self.lock:
+                    self.inflight.pop(ac,None)
 
     @staticmethod
     def status(row,ctl):
         if row.get("mode") in ("off","dry","fan_only","auto","heat_cool"):
             return "standby"
-        if (row.get("fan_invalid") or any("error" in cmd for cmd in ctl.commands.values())
-                or not (row.get("manual") or row.get("regulating"))):
+        if (row.get("fan_invalid") or row.get("delivery_issue")
+                or any("error" in cmd for cmd in ctl.commands.values())
+                or not row.get("regulating")):
             return "issue"
-        return "manual" if row.get("manual") else "active"
+        return "active"
 
-    def cycle(self):
-        with self.lock:
-            rev=self.conf["rev"]
-        settings=self.call("config")
-        zone=timezone.utc if settings["time_zone"]=="UTC" else ZoneInfo(settings["time_zone"])
-        if settings.get("unit_system",{}).get("temperature")!="°C":
-            raise ValueError("HA temperature unit must be Celsius")
-        states=entities(self.call("states"))
-        with self.lock:
-            self.devices=inventory(states)
-            self.error=""
-            self.last=int(time.time())
-            keys=list(self.conf["rooms"])
-            with self.db:
-                self.db.execute("DELETE FROM log WHERE stamp<?",(self.last-14*86400,))
-        for key in keys:
+    def _room(self,key,c,gen,states,local,mono,rev):
+        ac=c["ac"]
+        zone=local.tzinfo
+        paused=not c["enabled"]
+        try:
             with self.lock:
-                if self.conf["rev"]!=rev or self.stop.is_set():
-                    break
-                c=self.conf["rooms"][key]
-                paused=self.conf["paused"] or not c["enabled"]
+                if gen!=self.generation.get(key,0) or self.stop.is_set():
+                    return
                 ctl=self.controllers.setdefault(key,Room())
-                try:
-                    row=ctl.evaluate(dict(c,enabled=not paused),states,datetime.now(zone))
-                    if not paused:
-                        self.send(c,ctl,row,zone)
-                except Exception as exc:
-                    print("room",key,type(exc).__name__,flush=True)
-                    row=dict(time=int(time.time()),reason="设备数据异常，跳过本轮")
+                mode=states.get(ac,{}).get("state")
+                if not paused and mode in ("heat","cool"):
+                    if ctl.mode is None:
+                        ctl.mode=mode
+                    if ctl.mode==mode:
+                        self._recover(c,ctl,mode,local.timestamp())
+                row=ctl.evaluate(c,states,local,mono)
+                row["revision"]=rev
+                if not paused and mode in ("heat","cool"):
+                    with self.db:
+                        for kind in row.get("feedback",{}):
+                            if kind in ctl.commands:
+                                self._persist(ac,mode,kind,ctl.commands[kind])
+                            else:
+                                self.db.execute("DELETE FROM delivery WHERE ac=? AND mode=? AND kind=?",
+                                                (ac,mode,kind))
+            if not paused:
+                self.send(c,ctl,row,zone,key,gen)
+            with self.lock:
+                row["temperature_pending"]="temperature" in ctl.commands
+                current=gen==self.generation.get(key,0)
                 row["status"]="paused" if paused else self.status(row,ctl)
-                self.rows[key]=row
+                if not current:
+                    row["superseded"]=True
+                if key not in self.conf["rooms"] or self.conf["rooms"][key]["ac"]!=ac:
+                    return
                 with self.db:
+                    if current and not self.error and self.last==row["time"]:
+                        self.ledger.observe(key,row,zone)
+                    else:
+                        self.ledger.forget(key)
                     self.db.execute("INSERT INTO log VALUES(?,?,?)",
                                     (key,row["time"],json.dumps(row,ensure_ascii=False)))
+                if current:
+                    self.rows[key]=row
+        except Exception as exc:
+            with self.lock:
+                self.ledger.forget(key)
+                if gen==self.generation.get(key,0):
+                    self.rows[key]=dict(time=int(local.timestamp()),status="issue",
+                                        reason="本房间采样或存储异常 · "+type(exc).__name__)
+            print("room",key,type(exc).__name__,flush=True)
+        finally:
+            with self.lock:
+                self.busy.pop(ac,None)
 
+    def cycle(self,wait=True):
+        with self.lock:
+            rev=self.conf["rev"]
+            rooms=dict(self.conf["rooms"])
+            paused=self.conf["paused"]
+        try:
+            settings=self.call("config")
+            zone=timezone.utc if settings["time_zone"]=="UTC" else ZoneInfo(settings["time_zone"])
+            if settings.get("unit_system",{}).get("temperature")!="°C":
+                raise ValueError("HA temperature unit must be Celsius")
+            states=entities(self.call("states"))
+            devices=inventory(states)
+            states=sampling.batch(self.call,rooms,states,time.time)
+            local=datetime.fromtimestamp(time.time(),zone)
+            mono=time.monotonic()
+        except Exception:
+            with self.lock:
+                self.ledger.anchor.clear()
+                self.error="HA 采样失败，暂停本轮输出"
+            raise
+        jobs=[]
+        with self.lock:
+            if rev!=self.conf["rev"] or self.stop.is_set():
+                self.ledger.anchor.clear()
+                return
+            self.devices=devices
+            self.error=""
+            self.zone=zone
+            self.last=int(local.timestamp())
+            with self.db:
+                self.db.execute("DELETE FROM log WHERE stamp<?",(self.last-14*86400,))
+            for key,c in rooms.items():
+                ac=c["ac"]
+                if ac in self.busy:
+                    self.ledger.forget(key)
+                    continue
+                cfg=dict(c,enabled=c["enabled"] and not paused)
+                args=(key,cfg,self.generation.get(key,0),states,local,mono,rev)
+                thread=threading.Thread(target=self._room,args=args,daemon=True)
+                self.busy[ac]=thread
+                jobs.append(thread)
+                thread.start()
+        if wait:
+            for job in jobs:
+                job.join()
     def run(self):
         while not self.stop.is_set():
             self.wake.clear()
             start=time.monotonic()
             try:
-                self.cycle()
+                self.cycle(wait=False)
             except Exception as exc:
                 print("cycle",type(exc).__name__,flush=True)
                 with self.lock:
@@ -298,4 +440,8 @@ if __name__=="__main__":
     manager.stop.set()
     manager.wake.set()
     runner.join(7)
+    with manager.lock:
+        workers=list(manager.busy.values())
+    for worker in workers:
+        worker.join(7)
     server.server_close()

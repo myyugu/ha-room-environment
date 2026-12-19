@@ -17,9 +17,12 @@ https://github.com/myyugu/ha-room-environment
 
 [设置与控制细节](room_environment/DOCS.md) · [更新记录](room_environment/CHANGELOG.md)
 
-## 从 1.0.0、1.1.0 或 1.1.1 更新
+## 从 1.0 或 1.1 系列原位升级到 1.2.0
 
-在原应用商店检查更新并选择「更新」，无需删除应用或重新添加仓库。备份后升级，重新打开 Web 界面，在各房间设置里勾选人在传感器。静坐和睡眠不一定触发移动事件，建议卧室保留夜间保护。
+1. 在 HA 创建包含该应用及数据的备份，确认备份可用。保留原仓库和已安装应用，无需卸载、重新绑定或安装本地副本。升级前确认没有其他自动化同时控制相同空调。
+2. 在「设置 → 应用」检查更新，打开已安装的「家庭环境控制」，核对版本 1.2.0 并更新。沿用原绑定、目标、启用和暂停状态，保留原有保留期内的日志。新表自动创建，节电时长从升级后开始计。重启会重置临时 PI 积分。
+3. 刷新控制台，确认版本、房间、目标和温湿度诊断。已启用且未暂停的房间启动后自动控制。**本版取消根据设温或风档变化猜测手动操作**。使用遥控器前请先暂停相应房间，仅需自行调风时可关闭该房间自动调风。
+4. 如需回退，先暂停并停止应用，核对已发指令和设备状态，再从升级前备份恢复应用和数据。确认旧版本、房间和暂停状态。备份之后的新日志和时长不会随旧备份恢复，应提前导出所需数据。
 
 从 1.1.0 起，应用 Dockerfile 从 scratch 构建，最小运行包随 Git 下载，不需要拉取 Python 基础镜像或在线安装依赖。从 1.1.2 起使用普通 tar，避免依赖构建环境中的 xz。三个运行包在仓库检出后共约 37 MB，Git 传输时可压缩。开发用电脑无需开机。HAOS 仍需要能访问此 GitHub 仓库。Supervisor 自己的 Docker 构建工具独立管理，若对应版本不在 HAOS 缓存内，Supervisor 仍可能需要从 Docker Hub 拉取工具。应用无法修改此过程。运行过程中应用仅访问内部 HA API。
 
@@ -39,7 +42,8 @@ https://github.com/myyugu/ha-room-environment
 python -m unittest discover -s tests
 node --check room_environment/ui.js
 node --test tests/test_ui.js
+python tools/check_upgrade.py
 docker build -t room-environment:local room_environment
 ```
 
-在隔离测试环境中验证 HA 代理接口。控制器测试只使用虚构设备。运行时要求 Python 3.13 及系统时区数据库，开发机可用 Python 3.12+ 测试。
+在隔离测试环境中验证 HA 代理接口。控制器测试只使用虚构设备。升级回退检查需要本地有 v1.0.0、v1.1.0、v1.1.1 和 v1.1.2 的 Git 标签。运行时要求 Python 3.13 及系统时区数据库，开发机可用 Python 3.12+ 测试。

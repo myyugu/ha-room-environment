@@ -3,6 +3,7 @@ from datetime import datetime, time
 from math import floor, isfinite
 import re
 from presence import fuse, kind, paired_sources, sources
+from sampling import read, measurement, MAX_AGE
 
 DEFAULT = dict(name="", ac="", temp="", rh="", occupancy=[], night_guard=True, enabled=True,
                heat=20., cool=26., humidity=55, eco=0, kp=1., ki=.5,
@@ -52,15 +53,6 @@ def check(cfg, states):
         raise ValueError("请核对空调支持的三个不同固定风档及当前风档")
 
 
-def measurement(a,unit):
-    if a.get("unit_of_measurement")!=unit:
-        return False
-    # Older temperature-only entities may omit device_class. Percent is ambiguous.
-    if unit=="°C":
-        return a.get("device_class") in (None,"temperature")
-    return unit=="%" and a.get("device_class")=="humidity"
-
-
 LEVELS=("low","medium","high")
 FIXED={
     "low":("low","quiet","silent","min","minimum","lowfan","低","低风","低速","低风速","微风","静音","弱风"),
@@ -99,19 +91,6 @@ def fan_mapping(c,a):
             and all(c[k] in choices[k] for k in LEVELS))
 
 
-def fresh(s,now):
-    try:
-        t=datetime.fromisoformat(s.get("last_reported") or s["last_updated"]).timestamp()
-        return -10 <= now-t <= 1800
-    except (KeyError,ValueError,TypeError,AttributeError):
-        return False
-
-
-def sense(s,now,unit,lo,hi):
-    if fresh(s,now) and measurement(s.get("attributes",{}),unit):
-        return num(s.get("state"),lo,hi)
-
-
 def pi(c,mode,target,temp,rh,internal,integral,lo,hi):
     correction = sum(d for h,d in ((60,.5),(70,.3),(75,.3),(80,.4))
                      if mode=="cool" and rh>h)
@@ -144,12 +123,12 @@ class Room:
         self.integral=0
         self.deadline=0
         self.stage=None
-        self.since=self.fan_until=self.hold=self.fan_hold=0
+        self.since=self.fan_until=0
         self.commands={}
-        self.previous={}
+        self.last_valid=None
 
     def reconfigure(self,old,new):
-        # Same running AC. Keep manual overrides and in-flight confirmations.
+        # Same running AC. Keep in-flight confirmations for unchanged channels.
         if any(old[k]!=new[k] for k in ("temp","kp","ki")) or (
                 self.mode=="cool" and old["rh"]!=new["rh"]):
             self.integral=self.deadline=0
@@ -164,7 +143,11 @@ class Room:
     def record(self,row,kind,value,now,error=None):
         previous=self.commands.get(kind,{})
         attempt=previous.get("attempt",0)+1
-        cmd=dict(expected=value,at=now,attempt=attempt,phase="pending")
+        before=row.get("setting" if kind=="temperature" else "fan")
+        cmd=dict(before=before,expected=value,at=now,attempt=attempt,phase="pending")
+        if kind=="temperature" and row.get("eco"):
+            cmd["eco_target"]=row["target"]
+            cmd["eco_base"]=row["base"]
         self.commands[kind]=cmd
         if error:
             self.fail(cmd,now,error)
@@ -177,32 +160,23 @@ class Room:
                    retry_at=now+(900 if cool else 60*cmd["attempt"]))
 
     def feedback(self,now,values,row):
-        for kind,value in values.items():
-            cmd=self.commands.get(kind)
-            changed=kind in self.previous and value!=self.previous[kind] and value is not None
-            if cmd:
-                elapsed=max(0,now-cmd["at"])
-                if value==cmd["expected"]:
-                    cmd["phase"]="recovered" if "error" in cmd or cmd["attempt"]>1 else "confirmed"
-                    del self.commands[kind]
-                    changed=False
-                elif changed:
-                    cmd["phase"]="overridden"
-                    del self.commands[kind]
-                elif cmd["phase"]=="pending" and elapsed>=180:
-                    self.fail(cmd,now,"回读失败，超时")
-                elif cmd["phase"]=="cooldown" and now>=cmd["retry_at"]:
-                    cmd["phase"]="expired"
-                    del self.commands[kind]
-                row.setdefault("feedback",{})[kind]=dict(cmd,actual=value,elapsed=round(elapsed,1))
-            if changed:
-                if kind=="temperature":
-                    self.hold=now+3600
-                    self.integral=0
-                else:
-                    self.fan_hold=now+1800
-            if value is not None:
-                self.previous[kind]=value
+        """Reconcile only our requests. A state change does not identify its author."""
+        for kind,cmd in list(self.commands.items()):
+            value=values.get(kind)
+            elapsed=max(0,now-cmd["at"])
+            if value==cmd["expected"]:
+                cmd["phase"]="recovered" if "error" in cmd or cmd["attempt"]>1 else "confirmed"
+                del self.commands[kind]
+            elif cmd["before"] is not None and value is not None and value!=cmd["before"]:
+                # A third value invalidates the old request. Re-evaluate on the normal schedule.
+                cmd["phase"]="changed"
+                del self.commands[kind]
+            elif cmd["phase"]=="pending" and elapsed>=180:
+                self.fail(cmd,now,"回读失败，超时")
+            elif cmd["phase"]=="cooldown" and now>=cmd["retry_at"]:
+                cmd["phase"]="expired"
+                del self.commands[kind]
+            row.setdefault("feedback",{})[kind]=dict(cmd,actual=value,elapsed=round(elapsed,1))
 
     def waiting(self,kind,now):
         cmd=self.commands.get(kind)
@@ -214,30 +188,36 @@ class Room:
             return cmd["error"]+(" · 冷却中" if cmd["phase"]=="cooldown" else " · 等待重试")
         return None
 
-    def evaluate(self,c,states,local):
+    def evaluate(self,c,states,local,monotonic=None):
         now=local.timestamp()
+        tick=now if monotonic is None else monotonic
         ac=states.get(c["ac"],{})
         a=ac.get("attributes",{})
         mode=ac.get("state","missing")
-        temp=sense(states.get(c["temp"]),now,"°C",5,40)
-        rh=sense(states.get(c["rh"]),now,"%",0,100)
+        temp,td=read(states,c["temp"],now,"°C",5,40)
+        rh,hd=read(states,c["rh"],now,"%",0,100)
         ids=sources(c)
         presence,last_motion,signal=fuse(ids,states,now,paired_sources(states) if ids else {})
         setting=num(a.get("temperature"),10,40)
         internal=num(a.get("current_temperature"),5,45)
         current=a.get("fan_mode")
         row=dict(time=int(now),temp=temp,rh=rh,mode=mode,setting=setting,internal=internal,
+                 sensors=dict(temp=td,rh=hd),hvac_action=a.get("hvac_action","unsupported"),
+                 humidity_warning=bool(c["rh"] and hd.get("issue")),
                  presence=presence,signal=signal,source_count=len(ids),fan=current,
                  night=quiet(c,local),reason="等待采样",
                  fan_reason="未启用",eco=False,target=None)
+        if c["enabled"] and mode in ("missing","unavailable","unknown"):
+            self.stage=None
+            return dict(row,reason="空调不可用，暂停输出",fan_reason="等待空调恢复",frozen=True)
         if not c["enabled"] or mode not in ("heat","cool"):
             self.__init__()
             return dict(row,reason="已暂停" if not c["enabled"] else "等待制热或制冷")
         if self.last is not None and not 0<=now-self.last<=155:
             self.vacant=self.stage=None
-            self.integral=0
+        if self.last_valid is not None and not 0<=now-self.last_valid<=MAX_AGE:
+            self.integral=self.deadline=0
         if mode!=self.mode:
-            self.previous.clear()
             self.commands.clear()
             self.integral=self.deadline=0
             self.stage=None
@@ -255,7 +235,16 @@ class Room:
         eco=k>0 and self.vacant is not None and now-self.vacant>=(60-.4*k)*60
         base=c[mode]
         target=round(max(16,min(30,base+((-1 if mode=="heat" else 1)*k*.02 if eco else 0))),2)
-        row.update(target=target,eco=target!=base)
+        row.update(target=target,base=base,eco=target!=base)
+        if temp is None or (mode=="cool" and rh is None):
+            self.stage=None
+            bad=td if temp is None else hd
+            if bad["issue"]=="超过30分钟未报告":
+                self.integral=self.deadline=0
+            return dict(row,reason=("温度" if temp is None else "制冷湿度")+" · "+bad["issue"],
+                        fan_reason="等待有效温度" if mode=="heat" and c["fan"] else "未启用",
+                        frozen=True,integral=self.integral)
+        self.last_valid=now
         if target!=self.target:
             if self.target is not None and not eco:
                 self.deadline=0
@@ -263,15 +252,7 @@ class Room:
         lo=num(a.get("min_temp"),10,35)
         hi=num(a.get("max_temp"),15,40)
         step=num(a.get("target_temp_step",1),.1,1)
-        if temp is None or (mode=="cool" and rh is None):
-            self.integral=0
-            self.stage=None
-            return dict(row,reason="温度无效或过期" if temp is None else "制冷需有效湿度")
         waiting=self.waiting("temperature",now)
-        if now<self.hold:
-            if c["fan"] and mode=="heat" and row["night"] and current==c["high"]:
-                self.airflow(c,a,row,now)
-            return dict(row,reason="手动调温优先",manual=True)
         if (None in (setting,internal,lo,hi,step) or not lo<=setting<=hi
                 or max(16,lo)>min(30,hi) or abs(1/step-round(1/step))>.0001):
             row["reason"]="核对空调内温、设温和步长"
@@ -279,10 +260,10 @@ class Room:
             row["regulating"]=True
             if waiting:
                 row["reason"]=waiting
-            elif now>=self.deadline-1:
+            elif tick>=self.deadline-2:
                 result=pi(c,mode,target,temp,rh,internal,self.integral,max(16,lo),min(30,hi))
                 self.integral=result["integral"]
-                self.deadline=now+120
+                self.deadline=(self.deadline+120 if self.deadline and abs(tick-self.deadline)<=5 else tick+120)
                 row.update(result,reason="保持设温")
                 if result["proposal"]!=setting:
                     row["set_temperature"]=result["proposal"]
@@ -311,8 +292,6 @@ class Room:
             reason="保持风档"
         elif waiting:
             reason=waiting
-        elif not urgent and now<self.fan_hold:
-            reason="手动调风优先"
         elif not urgent and (now-self.since<119 or now<self.fan_until-1):
             reason="等待换档"
         else:

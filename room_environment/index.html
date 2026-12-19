@@ -2,10 +2,11 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>家庭环境控制</title><link rel="stylesheet" href="style.css"><script src="ui.js" defer></script></head>
 <body><main>
-<header><div><small>HOME ASSISTANT　/　ROOM ENVIRONMENT</small><h1>家庭环境控制</h1></div>
+<header><div><small>HOME ASSISTANT　/　ROOM ENVIRONMENT　·　1.2.0</small><h1>家庭环境控制</h1></div>
 <nav><button id="pause" disabled>全部暂停</button><button id="add" class="primary" disabled>＋ 添加房间</button></nav></header>
 <p id="alert" role="alert" hidden></p>
 <section id="overview"><b id="running">正在连接 HA</b><span id="counts"></span><span id="stamp"></span></section>
+<p id="inflight" role="status" hidden></p>
 <section id="cards"></section>
 <section id="empty" hidden><h2>从一个房间开始</h2><p>选择已经接入 HA 的空调和独立温湿度计。启用后直接按 PI 控制，空调关机时不主动开机。</p>
 <p>请先暂停其他平台对该房间的自动调温。湿度参考仅用于监测。</p><button id="begin" class="primary">绑定第一个房间</button></section>
@@ -47,6 +48,7 @@
 <div class="line"><button type="button" id="remove" class="danger">删除房间</button><button class="primary" id="save">保存并控制</button></div>
 </form></dialog>
 <dialog id="logs"><div class="line"><h2 id="logTitle">最近 24 小时</h2><button class="close" aria-label="关闭">×</button></div>
+<h3>近 7 天节电模式时长</h3><div id="ecoDays"></div>
 <h3>温度 °C　·　实线室温 / 虚线目标</h3><canvas id="chart" width="900" height="240"></canvas>
 <h3>相对湿度 %</h3><canvas id="hum" width="900" height="180"></canvas>
 <div class="line"><h3>最近决策</h3><button id="download">导出 24 小时记录</button></div>

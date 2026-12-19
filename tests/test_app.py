@@ -20,7 +20,7 @@ CFG=dict(ctl.DEFAULT,name="Demo",ac="climate.test",temp="sensor.room",rh="sensor
 
 def states(now=NOW):
     def item(key,v,**a):
-        return dict(entity_id=key,state=v,last_updated=now.isoformat(),attributes=a)
+        return dict(entity_id=key,state=v,last_updated=now.isoformat(),last_reported=now.isoformat(),attributes=a)
     return ctl_states([
         item(CFG["temp"],"18",unit_of_measurement="°C"),
         item(CFG["rh"],"55",unit_of_measurement="%",device_class="humidity"),
@@ -31,6 +31,20 @@ def states(now=NOW):
 
 
 ctl_states=server.entities
+
+
+def sample_response(s,body,now=None):
+    rows=[]
+    for key in body["variables"]["ids"]:
+        if key not in s:
+            rows.append(dict(id=key,missing=True))
+            continue
+        v=s[key]
+        attrs=v["attributes"]
+        rows.append(dict(id=key,value=v["state"],kind=attrs.get("device_class"),
+                         unit=attrs.get("unit_of_measurement"),updated=v["last_updated"],
+                         reported=v.get("last_reported")))
+    return dict(at=(now or datetime.now(timezone.utc)).isoformat(),rows=rows)
 
 
 class Policy(unittest.TestCase):
@@ -102,10 +116,12 @@ class Policy(unittest.TestCase):
         s[CFG["ac"]]["attributes"]["fan_mode"]="boost"
         self.assertEqual(self.r.evaluate(dict(CFG,fan=True),s,t)["set_fan_mode"],"med")
 
-    def test_manual_adjustment(self):
+    def test_setpoint_change_keeps_pi_schedule(self):
         self.read()
         self.a["attributes"]["temperature"]=25
-        self.assertEqual(self.read(120)["reason"],"手动调温优先")
+        self.assertNotIn("set_temperature",self.read(60))
+        self.assertEqual(self.r.integral,2)
+        self.assertEqual(self.read(120)["set_temperature"],23)
 
     def test_limits(self):
         self.a["attributes"]["current_temperature"]=30
@@ -143,6 +159,8 @@ class Lifecycle(unittest.TestCase):
             return dict(unit_system={"temperature":"°C"},time_zone="UTC")
         if path=="states":
             return list(self.s.values())
+        if path=="template":
+            return sample_response(self.s,body)
         if path=="states/climate.test":
             return self.s[CFG["ac"]]
         if body is not None:
@@ -168,10 +186,10 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(len(self.m.history("r1")),2)
         self.update("resume")
         self.m.cycle()
-        self.assertEqual(len(self.writes),2)
+        self.assertEqual(len(self.writes),1)
         self.update("toggle")
         self.m.cycle()
-        self.assertEqual(len(self.writes),2)
+        self.assertEqual(len(self.writes),1)
         self.update("delete")
         self.assertEqual(self.m.history("r1"),[])
 

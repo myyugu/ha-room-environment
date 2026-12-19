@@ -57,11 +57,21 @@ function overview(data,stale){
   if(!states.length)return "所有房间已暂停";
   const count=key=>states.filter(s=>s===key).length;
   const parts=[];
-  for(const [key,label] of [["active","自动控制"],["manual","手动优先"],["standby","待机"],["issue","需核对"]]){
+  for(const [key,label] of [["active","自动控制"],["standby","待机"],["issue","需核对"]]){
     if(count(key))parts.push(count(key)+" 间"+label);
   }
   if(states.some(s=>!s))parts.push("等待采样");
   return parts.join(" · ");
+}
+function duration(seconds){
+  if(seconds==null)return "—";
+  return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]
+    .map(v=>String(v).padStart(2,"0")).join(":");
+}
+function sensorNote(d){
+  if(!d)return "";
+  if(d.issue)return d.issue;
+  return "HA 上报 "+clock(Date.parse(d.reported)/1000);
 }
 function render(){
   const all=Object.entries(state.rooms);
@@ -70,7 +80,10 @@ function render(){
   $("#running").textContent=overview(state,stale);
   const enabled=all.filter(([,c])=>c.enabled&&!state.paused).length;
   $("#counts").textContent=enabled+" / "+all.length+" 间授权控制";
-  $("#stamp").textContent="最近采样 "+clock(state.last);
+  $("#stamp").textContent="采集批次 "+clock(state.last);
+  notice("#inflight",(state.inflight||[]).map(f=>
+    (state.rooms[f.room]?.name||"房间")+" · "+(f.kind==="fan_mode"?"调风":"调温")+" "+f.value+
+    " 已提交，等待返回。暂停后已提交的指令仍可能完成。").join(" "));
   $("#pause").textContent=state.paused?"恢复全屋":"全部暂停";
   $("#pause").disabled=false;
   $("#add").disabled=$("#begin").disabled=!state.devices.length||all.length>=12;
@@ -80,21 +93,28 @@ function render(){
     const r=state.rows[key]||{}, box=el("article"), top=el("div",null,"line");
     const inactive=state.paused||!c.enabled;
     const diff=r.target!=null&&r.temp!=null?r.temp-r.target:null;
-    const status={issue:"需核对",standby:"待机",manual:"手动优先"}[r.status];
-    const flag=inactive?"已暂停":stale||state.error?"读数待核对":status||(diff==null?"待核对":Math.abs(diff)<=.50001?"达标":(diff>0?"偏暖 ":"偏冷 ")+value(Math.abs(diff))+"°");
+    const status={issue:"需核对",standby:"待机"}[r.status];
+    const old=stale||state.error||(r.time&&Date.now()/1000-r.time>180);
+    const flag=inactive?"已暂停":old?"读数待核对":status||(r.humidity_warning?"湿度异常":diff==null?"待核对":Math.abs(diff)<=.50001?"达标":(diff>0?"偏暖 ":"偏冷 ")+value(Math.abs(diff))+"°");
     top.append(el("h2",c.name),el("span",flag,flag==="达标"?"pill":"pill warn"));
     box.append(top);
     const metrics=el("div",null,"metrics");
     for(const [label,v,unit,goal] of [["实际室温",r.temp,"°C","生效目标 "+value(r.target)+"°C"],["相对湿度",r.rh,"%","参考 "+c.humidity+"% · 仅监测"]]){
-      const item=el("div");item.append(el("small",label),el("strong",value(v)+unit),el("small",goal));metrics.append(item);
+      const d=r.sensors?.[unit==="%"?"rh":"temp"];
+      const item=el("div");item.append(el("small",label),el("strong",v==null?"—":value(v)+unit),
+        el("small",goal),el("small",sensorNote(d),d?.issue?"sensorIssue":""));metrics.append(item);
     }
-    box.append(metrics);
+    const ecoLine=el("div",null,"ecoTime");
+    ecoLine.append(el("span","今日节电模式时长"),el("b",duration(state.today?(state.eco_days?.[key]?.[state.today]||0):null)));
+    ecoLine.title="按 HA 本地日期统计两个有效采样间的时长，缺测不补算";
+    box.append(metrics,ecoLine);
     const info=el("div",null,"info");
     const mode=({heat:"制热",cool:"制冷",off:"关机",dry:"除湿",fan_only:"送风",auto:"自动"})[r.mode]||"等待数据";
     const presence=r.signal||"人在未知";
     const idle=r.inactive_min==null?"":" "+r.inactive_min+" 分钟";
     info.append(el("span",mode+" · 空调设温 "+value(r.setting)+"°C · 机内 "+value(r.internal)+"°C"),
       el("span",presence+idle+" · 节电系数 "+c.eco+(r.eco?" · 已放宽目标":r.protected?" · 夜间保护":"")),
+      el("span","本房采样 "+clock(r.time)+(r.eco_verified&&!inactive&&!old?" · 节电模式已核验":""),"muted"),
       el("span","调温 · "+(inactive?"已暂停":r.reason||"等待采样")),
       el("span","风档 "+(r.fan||"—")+" · "+(r.night?"夜间":"日间")+" · "+(inactive?"已暂停":r.fan_reason||"等待采样"),"muted"));
     box.append(info);
@@ -144,7 +164,7 @@ function describe(){
   $("#saving").textContent=!k?"全天保持舒适目标":!count?"未绑定人在传感器，不会触发节电":
     "连续无人 "+Math.round(60-k*.4)+" 分钟，制热降低、制冷提高 "+value(k*.02)+"°C。有人或信号未知时恢复。";
   const active=field("enabled").checked&&!state.paused;
-  $("#note").textContent=active?"保存后立即开始控制。请先停用该房间其他调温规则，避免指令冲突。":"保存设置后仍处于暂停状态。";
+  $("#note").textContent=active?"保存后自动控制可能覆盖遥控器或米家设置。要自行调节，请先暂停本房间。仅需自行调风时，请关闭自动调风。":"保存设置后仍处于暂停状态。";
   $("#save").textContent=active?"保存并控制":"保存设置";
 }
 function edit(key){
@@ -210,7 +230,7 @@ function details(r,kind){
   const unit=kind==="temperature"?"°C":"";
   const lines=[kind==="temperature"?r.reason:r.fan_reason];
   if(f){
-    const phase={pending:"等待回读",confirmed:"已确认",recovered:"已恢复",overridden:"外部调整",
+    const phase={pending:"等待回读",confirmed:"已确认",recovered:"已恢复",changed:"状态变化，取消旧请求",overridden:"状态变化（旧记录）",
       retry:"待重试",cooldown:"冷却中",expired:"冷却结束"}[f.phase];
     lines.push("第"+f.attempt+"次 · "+f.expected+unit+" → "+(f.actual??"—")+unit+" · "+phase+" "+f.elapsed+" 秒");
     if(f.error&&!lines[0]?.includes(f.error))lines.push(f.error);
@@ -222,6 +242,7 @@ async function historyView(key,c){
   try{
     const rows=await request("history/"+key);
     $("#logTitle").textContent=c.name+" · 最近 24 小时";
+    $("#ecoDays").textContent=Object.entries(state.eco_days?.[key]||{}).map(([d,n])=>d+"  "+duration(n)).join("   ·   ")||"暂无已确认时长";
     $("tbody").replaceChildren();
     for(const r of rows.slice(-90).reverse()){
       const tr=el("tr");
