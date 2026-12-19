@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>家庭环境控制</title><link rel="stylesheet" href="style.css"><script src="ui.js" defer></script></head>
+<body><main>
+<header><div><small>HOME ASSISTANT　/　ROOM ENVIRONMENT</small><h1>家庭环境控制</h1></div>
+<nav><button id="pause" disabled>全部暂停</button><button id="add" class="primary" disabled>＋ 添加房间</button></nav></header>
+<p id="alert" role="alert" hidden></p>
+<section id="overview"><b id="running">正在连接 HA</b><span id="counts"></span><span id="stamp"></span></section>
+<section id="cards"></section>
+<section id="empty" hidden><h2>从一个房间开始</h2><p>选择已经接入 HA 的空调和独立温湿度计。启用后直接按 PI 控制，空调关机时不主动开机。</p>
+<p>请先暂停其他平台对该房间的自动调温。湿度参考仅用于监测。</p><button id="begin" class="primary">绑定第一个房间</button></section>
+<footer>按 HA 当地时间运行 · 调温每 2 分钟 · 调风每分钟 · 最近 14 天日志保存在应用内</footer>
+</main>
+<dialog id="edit"><form id="form">
+<div class="line"><h2 id="heading">添加房间</h2><button type="button" class="close" aria-label="关闭">×</button></div>
+<div class="fields">
+<label>房间名称<input name="name" maxlength="20" required placeholder="输入名称"></label>
+<label>空调<select name="ac" required></select></label>
+<label>独立温度计（°C）<select name="temp" required></select></label>
+<label>湿度计（制冷必选）<select name="rh"></select></label>
+<label>制热室温目标 °C<input name="heat" type="number" min="16" max="28" step=".1" required></label>
+<label>制冷体感目标 °C<input name="cool" type="number" min="16" max="30" step=".1" required></label>
+<label>湿度参考 %<input name="humidity" type="number" min="30" max="80" required></label>
+<label>人在传感器（可选）<select name="occupancy"></select></label>
+</div>
+<div class="line"><label for="eco">节电系数</label><b id="strength"></b></div>
+<input type="range" id="eco" name="eco" min="0" max="100" step="5"><small id="saving"></small>
+<details><summary>PI 参数与智能风速</summary>
+<nav id="presets"><button type="button" data-p="1" data-i="0.5">1.0 / 0.5</button><button type="button" data-p="1" data-i="0.3">1.0 / 0.3</button><button type="button" data-p="1.4" data-i="0.3">1.4 / 0.3</button></nav>
+<div class="fields">
+<label>比例增益 Kp<input name="kp" type="number" min="0" max="3" step=".05" required></label>
+<label>积分增益 Ki<input name="ki" type="number" min="0" max="1" step=".05" required></label></div>
+<label class="check"><input type="checkbox" name="fan">制热时自动调风</label>
+<div id="fanFields" hidden><div class="fields">
+<label>最小固定风<select name="low"></select></label><label>中风<select name="medium"></select></label>
+<label>高风<select name="high"></select></label><label>夜间开始<input type="time" name="night" required></label>
+<label>夜间结束<input type="time" name="morning" required></label></div>
+<small>核对设备实际风档。夜间最高中风，非制热模式不调风。</small></div></details>
+<label class="check"><input type="checkbox" name="enabled">保存后启用控制</label>
+<p id="note"></p><p id="error" role="alert" hidden></p>
+<div class="line"><button type="button" id="remove" class="danger">删除房间</button><button class="primary" id="save">保存并控制</button></div>
+</form></dialog>
+<dialog id="logs"><div class="line"><h2 id="logTitle">最近 24 小时</h2><button class="close" aria-label="关闭">×</button></div>
+<h3>温度 °C　·　实线室温 / 虚线目标</h3><canvas id="chart" width="900" height="240"></canvas>
+<h3>相对湿度 %</h3><canvas id="hum" width="900" height="180"></canvas>
+<div class="line"><h3>最近决策</h3><button id="download">导出 24 小时记录</button></div>
+<div class="scroll"><table><thead><tr><th>时间</th><th>室温</th><th>目标</th><th>积分</th><th>输出</th><th>空调设定</th><th>调温</th><th>风速</th></tr></thead><tbody></tbody></table></div>
+</dialog></body></html>

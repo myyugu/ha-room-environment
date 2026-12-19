@@ -1,0 +1,19 @@
+name: 家庭环境控制
+version: "1.0.0"
+slug: room_environment
+description: 各房间独立 PI 恒温、制热风速、人在节电和温湿度趋势
+url: https://github.com/myyugu/ha-room-environment
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: manual
+init: true
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:home-thermometer-outline
+panel_title: 家庭环境
+panel_admin: true
+homeassistant_api: true
+options: {}
+schema: {}
