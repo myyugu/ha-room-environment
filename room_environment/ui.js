@@ -71,9 +71,10 @@ function render(){
     box.append(metrics);
     const info=el("div",null,"info");
     const mode=({heat:"制热",cool:"制冷",off:"关机",dry:"除湿",fan_only:"送风",auto:"自动"})[r.mode]||"等待数据";
-    const presence=({on:"有人",off:"无人"})[r.presence]||"人在未知";
+    const presence=r.signal||"人在未知";
+    const idle=r.inactive_min==null?"":" "+r.inactive_min+" 分钟";
     info.append(el("span",mode+" · 空调设温 "+value(r.setting)+"°C · 机内 "+value(r.internal)+"°C"),
-      el("span",presence+" · 节电系数 "+c.eco+(r.eco?" · 已放宽目标":"")),
+      el("span",presence+idle+" · 节电系数 "+c.eco+(r.eco?" · 已放宽目标":r.protected?" · 夜间保护":"")),
       el("span","调温 · "+(inactive?"已暂停":r.reason||"等待采样")),
       el("span","风档 "+(r.fan||"—")+" · "+(r.night?"夜间":"日间")+" · "+(inactive?"已暂停":r.fan_reason||"等待采样"),"muted"));
     box.append(info);
@@ -93,10 +94,31 @@ function fans(c={}){
   for(const id of ["low","medium","high"])choices(id,modes.map(m=>({id:m,label:m})),c[id],true);
   $("#fanFields").hidden=!field("fan").checked;
 }
+function selected(){
+  return [...document.querySelectorAll("#sources input:checked")].map(e=>e.value);
+}
+function sensorList(ids){
+  const list=$("#sources");
+  list.replaceChildren();
+  const labels={binary:"存在 / 移动",event:"移动事件",duration:"无移动时长"};
+  const items=state.devices.filter(d=>d.kind&&(!d.auxiliary||ids.includes(d.id)));
+  for(const id of ids)if(!items.some(d=>d.id===id))items.push({id,name:"旧绑定不可用，请取消勾选"});
+  for(const d of items){
+    const label=el("label",null,"source"), checkbox=el("input");
+    checkbox.type="checkbox";checkbox.value=d.id;checkbox.checked=ids.includes(d.id);
+    const detail=el("span",d.name);
+    detail.append(el("small",(labels[d.kind]||"需核对")+(d.paired?" + 无移动时长":"")+" · "+d.id));
+    label.append(checkbox,detail);
+    list.append(label);
+  }
+  if(!items.length)list.append(el("small","没有检测到兼容的人体存在或移动信号"));
+}
 function describe(){
   const k=Number(field("eco").value);
+  const count=selected().length;
+  $("#selected").textContent="已选 "+count+" 个信号源 · 不选则关闭无人节电";
   $("#strength").textContent=k+" / 100";
-  $("#saving").textContent=!k?"全天保持舒适目标":!field("occupancy").value?"未绑定人在传感器，不会触发节电":
+  $("#saving").textContent=!k?"全天保持舒适目标":!count?"未绑定人在传感器，不会触发节电":
     "连续无人 "+Math.round(60-k*.4)+" 分钟，制热降低、制冷提高 "+value(k*.02)+"°C。有人或信号未知时恢复。";
   const active=field("enabled").checked&&!state.paused;
   $("#note").textContent=active?"保存后立即开始控制。请先停用该房间其他调温规则，避免指令冲突。":"保存设置后仍处于暂停状态。";
@@ -109,10 +131,11 @@ function edit(key){
   $("#heading").textContent=key?"房间设置":"绑定新房间";
   $("#remove").hidden=!key;notice("#error","");
   for(const [k,v] of Object.entries(c)){
+    if(k==="occupancy"){sensorList(v);continue}
     if(field(k).type==="checkbox")field(k).checked=v;
     else if(field(k).tagName!=="SELECT")field(k).value=v;
   }
-  for(const [key,domain,unit] of [["ac","climate"],["temp","sensor","°C"],["rh","sensor","%"],["occupancy","binary_sensor"]]){
+  for(const [key,domain,unit] of [["ac","climate"],["temp","sensor","°C"],["rh","sensor","%"]]){
     const list=state.devices.filter(d=>d.domain===domain&&(!unit||d.unit===unit));
     choices(key,list.map(d=>({id:d.id,label:d.name+" · "+d.id})),c[key],key==="temp"||key==="ac");
   }
@@ -121,6 +144,7 @@ function edit(key){
 form.onsubmit=e=>{
   e.preventDefault();const c={};
   for(const [key,def] of Object.entries(state.defaults)){
+    if(key==="occupancy"){c[key]=selected();continue}
     const f=field(key);
     c[key]=typeof def==="boolean"?f.checked:typeof def==="number"?Number(f.value):f.value.trim();
   }

@@ -10,12 +10,18 @@
 https://github.com/myyugu/ha-room-environment
 ```
 
-1. 在 Room Environment 分组找到「家庭环境控制」，安装并启动。构建镜像需要从设备访问 GitHub 和 Docker Hub。支持 amd64 与 aarch64。
+1. 在 Room Environment 分组找到「家庭环境控制」，安装并启动。支持 amd64 与 aarch64。
 2. 打开 Web 界面，点击「添加房间」。选择 HA 内的空调和独立温湿度计。先暂停其他会写入该空调的自动化。
 3. **默认勾选启用，点击「保存并控制」即开始下发。** 空调需处于制热或制冷模式。若要先配置多个房间，可先「全部暂停」，配置完成后「恢复全屋」。应用不主动开关机。
 4. 按需要打开侧边栏入口及开机启动。配置与暂停状态会保留，启动时自动接管已启用且未暂停的房间。
 
 [设置与控制细节](room_environment/DOCS.md) · [更新记录](room_environment/CHANGELOG.md)
+
+## 从 1.0.0 更新
+
+在原应用商店检查更新并选择「更新」，无需删除应用或重新添加仓库。备份后升级，重新打开 Web 界面，在各房间设置里勾选人在传感器。静坐和睡眠不一定触发移动事件，建议卧室保留夜间保护。
+
+从 1.1.0 起，应用 Dockerfile 从 scratch 构建，最小运行包随 Git 下载，不需要拉取 Python 基础镜像或在线安装依赖。首次下载新增约 9.3 MB。HAOS 仍需要能访问此 GitHub 仓库。Supervisor 自己的 Docker 构建工具独立管理，若对应版本不在 HAOS 缓存内，Supervisor 仍可能需要从 Docker Hub 拉取工具。应用无法修改此过程。运行过程中应用仅访问内部 HA API。
 
 ## 隔离与权限
 
@@ -26,6 +32,8 @@ https://github.com/myyugu/ha-room-environment
 ## 维护
 
 应用代码位于 room_environment。每次发布前运行测试，更新 config.yaml 的 version 与 CHANGELOG.md，然后提交到 main 并打上对应版本标签。保持仓库 URL 和应用 slug 不变。升级前做好 HA 应用备份，避免备份、实体清单或家庭日志进入 Git。
+
+运行包来源、版本和重建方法见 [运行时说明](notices/README.md)。只修改应用代码时无需重建运行包。
 
 ```text
 python -m unittest discover -s tests

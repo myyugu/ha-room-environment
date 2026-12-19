@@ -15,7 +15,7 @@ import server
 
 NOW=datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
 CFG=dict(ctl.DEFAULT,name="Demo",ac="climate.test",temp="sensor.room",rh="sensor.humidity",
-         occupancy="binary_sensor.here",low="quiet",medium="med",high="boost")
+         occupancy=["binary_sensor.here"],low="quiet",medium="med",high="boost")
 
 
 def states(now=NOW):
@@ -24,7 +24,7 @@ def states(now=NOW):
     return ctl_states([
         item(CFG["temp"],"18",unit_of_measurement="°C"),
         item(CFG["rh"],"55",unit_of_measurement="%"),
-        item(CFG["occupancy"],"on"),
+        item(CFG["occupancy"][0],"on",device_class="occupancy"),
         item(CFG["ac"],"heat",min_temp=16,max_temp=30,target_temp_step=1,
              current_temperature=21,temperature=22,fan_modes=["quiet","med","boost"],fan_mode="quiet")
     ])
@@ -79,11 +79,11 @@ class Policy(unittest.TestCase):
 
     def test_occupancy(self):
         self.c["eco"]=100
-        self.s[CFG["occupancy"]]["state"]="off"
+        self.s[CFG["occupancy"][0]]["state"]="off"
         for t in range(0,1200,60):
             self.assertEqual(self.read(t)["target"],20)
         self.assertEqual(self.read(1200)["target"],18)
-        self.s[CFG["occupancy"]]["state"]="unavailable"
+        self.s[CFG["occupancy"][0]]["state"]="unavailable"
         self.assertEqual(self.read(1260)["target"],20)
 
     def test_fan(self):

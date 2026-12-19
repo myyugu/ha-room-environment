@@ -23,4 +23,9 @@ input[type=range]{margin:0;padding:0}input[type=checkbox]{width:18px;min-height:
 .check{display:flex;gap:10px;align-items:center;margin:14px 0}summary{font-weight:600}details{margin-top:16px;padding:13px 0;border-block:1px solid #deebe9}
 #logs{width:min(900px,96%)}canvas{display:block;width:100%;background:#f3f8f6;border-radius:12px}.scroll{overflow:auto;max-height:32vh;margin-top:10px}table{border-collapse:collapse;font-size:13px;width:100%;white-space:nowrap}td,th{text-align:left;padding:8px;border-bottom:1px solid #e1ece9}th{position:sticky;top:0;background:#edf4f2}
 #presets{margin-top:12px;justify-content:flex-start}
+fieldset{min-width:0;border:1px solid #d3e0dc;border-radius:12px;margin:14px 0;padding:12px}
+legend{font-weight:600}#sources{max-height:200px;overflow:auto;margin-bottom:6px}
+.source{display:flex;gap:10px;align-items:center;padding:8px 4px;cursor:pointer}
+.source:hover,.source:has(input:checked){background:#eef8f3}
+.source small{display:block;overflow-wrap:anywhere;font-size:12px}.source input{flex-shrink:0}
 @media(max-width:550px){.fields{grid-template-columns:1fr}article,dialog{padding:15px}.actions{gap:6px}.actions button{padding:6px 10px}#overview{padding:14px}#stamp{width:100%}header{margin:0 0 12px}}

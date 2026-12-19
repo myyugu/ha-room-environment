@@ -2,8 +2,9 @@
 from datetime import datetime, time
 from math import floor, isfinite
 import re
+from presence import fuse, kind, paired_sources, sources
 
-DEFAULT = dict(name="", ac="", temp="", rh="", occupancy="", enabled=True,
+DEFAULT = dict(name="", ac="", temp="", rh="", occupancy=[], night_guard=True, enabled=True,
                heat=20., cool=26., humidity=55, eco=0, kp=1., ki=.5,
                fan=False, low="", medium="", high="", night="22:00", morning="07:00")
 
@@ -24,14 +25,19 @@ def check(cfg, states):
         raise ValueError("字段类型或长度有误")
     if not 1 <= len(cfg["name"].strip()) <= 20:
         raise ValueError("房间名请填写 1–20 个字符")
-    if any(type(cfg[k]) is not bool for k in ("enabled","fan")):
+    if any(type(cfg[k]) is not bool for k in ("enabled","fan","night_guard")):
         raise ValueError("开关无效")
+    ids=cfg["occupancy"]
+    if (not isinstance(ids,list) or len(ids)>16 or
+            any(not isinstance(e,str) or not kind(states.get(e,{})) for e in ids)
+            or len(set(ids))!=len(ids)):
+        raise ValueError("请重新选择有效的人在传感器，最多 16 个")
     for key,lo,hi in (("heat",16,28),("cool",16,30),("humidity",30,80),
                       ("eco",0,100),("kp",0,3),("ki",0,1)):
         if type(cfg[key]) not in (int,float) or num(cfg[key],lo,hi) is None:
             raise ValueError("参数超出范围 "+key)
     for key, domain, unit in (("ac","climate",None),("temp","sensor","°C"),
-                               ("rh","sensor","%"),("occupancy","binary_sensor",None)):
+                               ("rh","sensor","%")):
         eid=cfg[key]
         if not eid and key in ("occupancy","rh"):
             continue
@@ -95,6 +101,7 @@ def fan_level(gap,current,night):
 class Room:
     def __init__(self):
         self.mode=self.target=self.vacant=self.last=None
+        self.vacancy_floor=0
         self.integral=0
         self.deadline=0
         self.stage=None
@@ -127,15 +134,14 @@ class Room:
         mode=ac.get("state","missing")
         temp=sense(states.get(c["temp"]),now,"°C",5,40)
         rh=sense(states.get(c["rh"]),now,"%",0,100)
-        occ=states.get(c["occupancy"])
-        presence=occ.get("state") if fresh(occ,now) else "unknown"
-        if presence not in ("on","off"):
-            presence="unknown"
+        ids=sources(c)
+        presence,last_motion,signal=fuse(ids,states,now,paired_sources(states) if ids else {})
         setting=num(a.get("temperature"),10,40)
         internal=num(a.get("current_temperature"),5,45)
         current=a.get("fan_mode")
         row=dict(time=int(now),temp=temp,rh=rh,mode=mode,setting=setting,internal=internal,
-                 presence=presence,fan=current,night=quiet(c,local),reason="等待采样",
+                 presence=presence,signal=signal,source_count=len(ids),fan=current,
+                 night=quiet(c,local),reason="等待采样",
                  fan_reason="未启用",eco=False,target=None)
         if not c["enabled"] or mode not in ("heat","cool"):
             self.__init__()
@@ -150,16 +156,22 @@ class Room:
             self.stage=None
         self.last,self.mode=now,mode
         self.feedback(now,dict(temperature=setting,fan_mode=current))
-        if presence!="off":
+        protected=bool(row["night"] and c.get("night_guard",True))
+        row["protected"]=protected
+        if presence!="off" or protected:
             self.vacant=None
-        elif self.vacant is None:
-            self.vacant=now
+            self.vacancy_floor=now if protected or presence=="unknown" else 0
+        else:
+            self.vacant=max(last_motion,self.vacant or 0,self.vacancy_floor)
+        row["inactive_min"]=int((now-self.vacant)/60) if self.vacant is not None else None
         k=c["eco"]
         eco=k>0 and self.vacant is not None and now-self.vacant>=(60-.4*k)*60
         base=c[mode]
         target=round(max(16,min(30,base+((-1 if mode=="heat" else 1)*k*.02 if eco else 0))),2)
         row.update(target=target,eco=target!=base)
         if target!=self.target:
+            if self.target is not None and not eco:
+                self.deadline=0
             self.target,self.integral,self.stage=target,0,None
         lo=num(a.get("min_temp"),10,35)
         hi=num(a.get("max_temp"),15,40)

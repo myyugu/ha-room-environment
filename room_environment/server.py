@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from controller import Room, DEFAULT, check, quiet
+from presence import kind, paired_sources, sources
 
 HERE=Path(__file__).parent
 ALLOWED="172.30.32.2"
@@ -37,18 +38,22 @@ def api(path,body=None):
 
 def entities(rows):
     return {s["entity_id"]:s for s in rows
-            if s["entity_id"].startswith(("sensor.","climate.","binary_sensor."))}
+            if s["entity_id"].startswith(("sensor.","climate.")) or kind(s)}
 
 
 def inventory(states):
     options=[]
+    pairs=paired_sources(states)
+    paired=set(pairs.values())
     for eid,s in sorted(states.items()):
         a=s.get("attributes",{})
         unit=a.get("unit_of_measurement")
         domain=eid.split(".")[0]
-        if domain=="sensor" and unit not in ("°C","%"):
+        typ=kind(s)
+        if not typ and domain!="climate" and (domain!="sensor" or unit not in ("°C","%")):
             continue
-        options.append(dict(id=eid,name=a.get("friendly_name",eid),unit=unit,
+        options.append(dict(id=eid,name=a.get("friendly_name",eid),unit=unit,kind=typ,
+                            auxiliary=eid in paired,paired=eid in pairs,
                             domain=domain,modes=a.get("fan_modes") or [],fan=a.get("fan_mode")))
     return options
 
@@ -67,6 +72,9 @@ class Manager:
         """)
         stored=self.db.execute("SELECT value FROM prefs WHERE id=1").fetchone()
         self.conf=json.loads(stored[0]) if stored else {"paused":False,"rooms":{},"rev":0}
+        for room in self.conf["rooms"].values():
+            room["occupancy"]=sources(room)
+            room.setdefault("night_guard", True)
         self.controllers={}
         self.rows={}
         self.devices=[]

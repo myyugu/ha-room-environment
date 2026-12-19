@@ -21,8 +21,13 @@
 <label>制热室温目标 °C<input name="heat" type="number" min="16" max="28" step=".1" required></label>
 <label>制冷体感目标 °C<input name="cool" type="number" min="16" max="30" step=".1" required></label>
 <label>湿度参考 %<input name="humidity" type="number" min="30" max="80" required></label>
-<label>人在传感器（可选）<select name="occupancy"></select></label>
 </div>
+<fieldset><legend>人在传感器 · 可多选</legend>
+<div id="sources"></div>
+<small id="selected"></small>
+<label class="check"><input type="checkbox" name="night_guard">夜间保持舒适温度（卧室建议开启）</label>
+<small>任一传感器检测到活动就恢复舒适目标。静坐或睡眠可能没有移动信号。夜间时段与下方风速设置共用。</small>
+</fieldset>
 <div class="line"><label for="eco">节电系数</label><b id="strength"></b></div>
 <input type="range" id="eco" name="eco" min="0" max="100" step="5"><small id="saving"></small>
 <details><summary>PI 参数与智能风速</summary>
@@ -33,9 +38,10 @@
 <label class="check"><input type="checkbox" name="fan">制热时自动调风</label>
 <div id="fanFields" hidden><div class="fields">
 <label>最小固定风<select name="low"></select></label><label>中风<select name="medium"></select></label>
-<label>高风<select name="high"></select></label><label>夜间开始<input type="time" name="night" required></label>
-<label>夜间结束<input type="time" name="morning" required></label></div>
-<small>核对设备实际风档。夜间最高中风，非制热模式不调风。</small></div></details>
+<label>高风<select name="high"></select></label></div>
+<small>核对设备实际风档。夜间最高中风，非制热模式不调风。</small></div>
+<div class="fields"><label>夜间开始<input type="time" name="night" required></label>
+<label>夜间结束<input type="time" name="morning" required></label></div></details>
 <label class="check"><input type="checkbox" name="enabled">保存后启用控制</label>
 <p id="note"></p><p id="error" role="alert" hidden></p>
 <div class="line"><button type="button" id="remove" class="danger">删除房间</button><button class="primary" id="save">保存并控制</button></div>
