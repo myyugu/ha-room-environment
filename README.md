@@ -17,11 +17,11 @@ https://github.com/myyugu/ha-room-environment
 
 [设置与控制细节](room_environment/DOCS.md) · [更新记录](room_environment/CHANGELOG.md)
 
-## 从 1.0.0 或 1.1.0 更新
+## 从 1.0.0、1.1.0 或 1.1.1 更新
 
 在原应用商店检查更新并选择「更新」，无需删除应用或重新添加仓库。备份后升级，重新打开 Web 界面，在各房间设置里勾选人在传感器。静坐和睡眠不一定触发移动事件，建议卧室保留夜间保护。
 
-从 1.1.0 起，应用 Dockerfile 从 scratch 构建，最小运行包随 Git 下载，不需要拉取 Python 基础镜像或在线安装依赖。首次下载新增约 9.3 MB。HAOS 仍需要能访问此 GitHub 仓库。Supervisor 自己的 Docker 构建工具独立管理，若对应版本不在 HAOS 缓存内，Supervisor 仍可能需要从 Docker Hub 拉取工具。应用无法修改此过程。运行过程中应用仅访问内部 HA API。
+从 1.1.0 起，应用 Dockerfile 从 scratch 构建，最小运行包随 Git 下载，不需要拉取 Python 基础镜像或在线安装依赖。从 1.1.2 起使用普通 tar，避免依赖构建环境中的 xz。三个运行包在仓库检出后共约 37 MB，Git 传输时可压缩。开发用电脑无需开机。HAOS 仍需要能访问此 GitHub 仓库。Supervisor 自己的 Docker 构建工具独立管理，若对应版本不在 HAOS 缓存内，Supervisor 仍可能需要从 Docker Hub 拉取工具。应用无法修改此过程。运行过程中应用仅访问内部 HA API。
 
 ## 隔离与权限
 

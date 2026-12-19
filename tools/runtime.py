@@ -18,7 +18,7 @@ assert (out.is_dir() and Path("/etc/alpine-release").is_file())
 
 
 def pack(name,files):
-    with tarfile.open(out/(name+".tar.xz"),"w:xz",preset=4,dereference=True) as tar:
+    with tarfile.open(out/(name+".tar"),"w:",dereference=True) as tar:
         tmp=tarfile.TarInfo("tmp")
         tmp.type=tarfile.DIRTYPE
         tmp.mode=0o1777
