@@ -23,7 +23,7 @@ def states(now=NOW):
         return dict(entity_id=key,state=v,last_updated=now.isoformat(),attributes=a)
     return ctl_states([
         item(CFG["temp"],"18",unit_of_measurement="°C"),
-        item(CFG["rh"],"55",unit_of_measurement="%"),
+        item(CFG["rh"],"55",unit_of_measurement="%",device_class="humidity"),
         item(CFG["occupancy"][0],"on",device_class="occupancy"),
         item(CFG["ac"],"heat",min_temp=16,max_temp=30,target_temp_step=1,
              current_temperature=21,temperature=22,fan_modes=["quiet","med","boost"],fan_mode="quiet")
@@ -121,7 +121,7 @@ class Policy(unittest.TestCase):
 
     def test_failed_feedback(self):
         self.read()
-        self.r.pending["temperature"]=(23,NOW.timestamp())
+        self.r.record({},"temperature",23,NOW.timestamp())
         self.assertNotIn("set_temperature",self.read(120))
         self.assertIn("回读失败",self.read(180)["reason"])
 

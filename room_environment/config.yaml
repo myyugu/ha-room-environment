@@ -1,5 +1,5 @@
 name: 家庭环境控制
-version: "1.1.0"
+version: "1.1.1"
 slug: room_environment
 description: 各房间独立 PI 恒温、制热风速、人在节电和温湿度趋势
 url: https://github.com/myyugu/ha-room-environment

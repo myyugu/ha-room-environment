@@ -17,7 +17,7 @@ https://github.com/myyugu/ha-room-environment
 
 [设置与控制细节](room_environment/DOCS.md) · [更新记录](room_environment/CHANGELOG.md)
 
-## 从 1.0.0 更新
+## 从 1.0.0 或 1.1.0 更新
 
 在原应用商店检查更新并选择「更新」，无需删除应用或重新添加仓库。备份后升级，重新打开 Web 界面，在各房间设置里勾选人在传感器。静坐和睡眠不一定触发移动事件，建议卧室保留夜间保护。
 
@@ -38,6 +38,7 @@ https://github.com/myyugu/ha-room-environment
 ```text
 python -m unittest discover -s tests
 node --check room_environment/ui.js
+node --test tests/test_ui.js
 docker build -t room-environment:local room_environment
 ```
 

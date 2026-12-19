@@ -29,3 +29,5 @@ legend{font-weight:600}#sources{max-height:200px;overflow:auto;margin-bottom:6px
 .source:hover,.source:has(input:checked){background:#eef8f3}
 .source small{display:block;overflow-wrap:anywhere;font-size:12px}.source input{flex-shrink:0}
 @media(max-width:550px){.fields{grid-template-columns:1fr}article,dialog{padding:15px}.actions{gap:6px}.actions button{padding:6px 10px}#overview{padding:14px}#stamp{width:100%}header{margin:0 0 12px}}
+#logs td:nth-last-child(-n+2){white-space:pre-line;min-width:13em;vertical-align:top;line-height:1.55}
+#running{overflow-wrap:anywhere}

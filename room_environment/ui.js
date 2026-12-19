@@ -29,7 +29,11 @@ async function refresh(){
     const data=await request("status");
     if(stamp!==version)return;
     state=data;render();
-  }catch{notice("#alert","无法连接应用，以下为上次读数。请检查应用状态。")}
+  }catch{
+    $("#running").textContent="连接中断";
+    $("#counts").textContent="控制状态未知";
+    notice("#alert","无法连接应用，以下为上次读数。请检查应用状态。");
+  }
 }
 async function send(action,key,config){
   if(busy)return;
@@ -44,11 +48,26 @@ async function send(action,key,config){
   }catch(e){notice(inEdit?"#error":"#alert",e.message)}
   finally{busy=false;$("#save").disabled=false}
 }
+function overview(data,stale){
+  const rooms=Object.entries(data.rooms);
+  if(data.paused)return "全屋已暂停";
+  if(data.error||stale)return "连接待核对";
+  if(!rooms.length)return "等待绑定房间";
+  const states=rooms.filter(([,c])=>c.enabled).map(([key])=>data.rows[key]?.status);
+  if(!states.length)return "所有房间已暂停";
+  const count=key=>states.filter(s=>s===key).length;
+  const parts=[];
+  for(const [key,label] of [["active","自动控制"],["manual","手动优先"],["standby","待机"],["issue","需核对"]]){
+    if(count(key))parts.push(count(key)+" 间"+label);
+  }
+  if(states.some(s=>!s))parts.push("等待采样");
+  return parts.join(" · ");
+}
 function render(){
   const all=Object.entries(state.rooms);
   const stale=Date.now()/1000-state.last>180;
   notice("#alert",state.error||(stale?"最近采样超过三分钟，请检查应用运行状态。":""));
-  $("#running").textContent=state.paused?"全屋已暂停":state.error||stale?"连接待核对":all.length?"自动控制已开启":"等待绑定房间";
+  $("#running").textContent=overview(state,stale);
   const enabled=all.filter(([,c])=>c.enabled&&!state.paused).length;
   $("#counts").textContent=enabled+" / "+all.length+" 间授权控制";
   $("#stamp").textContent="最近采样 "+clock(state.last);
@@ -61,7 +80,8 @@ function render(){
     const r=state.rows[key]||{}, box=el("article"), top=el("div",null,"line");
     const inactive=state.paused||!c.enabled;
     const diff=r.target!=null&&r.temp!=null?r.temp-r.target:null;
-    const flag=inactive?"已暂停":stale?"读数过期":diff==null?"待核对":Math.abs(diff)<=.50001?"达标":(diff>0?"偏暖 ":"偏冷 ")+value(Math.abs(diff))+"°";
+    const status={issue:"需核对",standby:"待机",manual:"手动优先"}[r.status];
+    const flag=inactive?"已暂停":stale||state.error?"读数待核对":status||(diff==null?"待核对":Math.abs(diff)<=.50001?"达标":(diff>0?"偏暖 ":"偏冷 ")+value(Math.abs(diff))+"°");
     top.append(el("h2",c.name),el("span",flag,flag==="达标"?"pill":"pill warn"));
     box.append(top);
     const metrics=el("div",null,"metrics");
@@ -90,8 +110,11 @@ function choices(k,list,selected,required=false){
   node.value=selected||"";
 }
 function fans(c={}){
-  const modes=state.devices.find(d=>d.id===field("ac").value)?.modes||[];
-  for(const id of ["low","medium","high"])choices(id,modes.map(m=>({id:m,label:m})),c[id],true);
+  const levels=state.devices.find(d=>d.id===field("ac").value)?.levels;
+  for(const id of ["low","medium","high"]){
+    const options=levels?.[id]||[];
+    choices(id,options.map(m=>({id:m,label:m})),c[id],true);
+  }
   $("#fanFields").hidden=!field("fan").checked;
 }
 function selected(){
@@ -182,6 +205,19 @@ function draw(id,rows,fields){
     ctx.setLineDash([]);
   });
 }
+function details(r,kind){
+  const f=r.feedback?.[kind],cmd=r.requests?.[kind];
+  const unit=kind==="temperature"?"°C":"";
+  const lines=[kind==="temperature"?r.reason:r.fan_reason];
+  if(f){
+    const phase={pending:"等待回读",confirmed:"已确认",recovered:"已恢复",overridden:"外部调整",
+      retry:"待重试",cooldown:"冷却中",expired:"冷却结束"}[f.phase];
+    lines.push("第"+f.attempt+"次 · "+f.expected+unit+" → "+(f.actual??"—")+unit+" · "+phase+" "+f.elapsed+" 秒");
+    if(f.error&&!lines[0]?.includes(f.error))lines.push(f.error);
+  }
+  if(cmd)lines.push(clock(cmd.at)+" · 第"+cmd.attempt+"次 · 目标 "+cmd.expected+unit);
+  return lines.filter(Boolean).join("\n")||"—";
+}
 async function historyView(key,c){
   try{
     const rows=await request("history/"+key);
@@ -189,7 +225,7 @@ async function historyView(key,c){
     $("tbody").replaceChildren();
     for(const r of rows.slice(-90).reverse()){
       const tr=el("tr");
-      for(const v of [clock(r.time),value(r.temp),value(r.target),value(r.integral,2),value(r.output,2),value(r.setting),r.reason,r.fan_reason])tr.append(el("td",v||"—"));
+      for(const v of [clock(r.time),value(r.temp),value(r.target),value(r.integral,2),value(r.output,2),value(r.setting),r.fan,details(r,"temperature"),details(r,"fan_mode")])tr.append(el("td",v||"—"));
       $("tbody").append(tr);
     }
     $("#logs").showModal();draw("#chart",rows,["temp","target"]);draw("#hum",rows,["rh"]);

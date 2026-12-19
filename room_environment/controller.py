@@ -43,8 +43,8 @@ def check(cfg, states):
             continue
         if not re.fullmatch(domain+r"\.[a-z0-9_]+",eid) or eid not in states:
             raise ValueError("请绑定有效实体 "+key)
-        if unit and states[eid]["attributes"].get("unit_of_measurement") != unit:
-            raise ValueError("传感器单位不匹配 "+unit)
+        if unit and not measurement(states[eid]["attributes"],unit):
+            raise ValueError("请核对传感器类别和单位 "+unit)
     if cfg["night"]==cfg["morning"] or not all(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",cfg[k])
                                                 for k in ("night","morning")):
         raise ValueError("请设置不同的夜间开始和结束时间")
@@ -52,12 +52,51 @@ def check(cfg, states):
         raise ValueError("请核对空调支持的三个不同固定风档及当前风档")
 
 
-def fan_mapping(c,a):
-    names=[c[k] for k in ("low","medium","high")]
+def measurement(a,unit):
+    if a.get("unit_of_measurement")!=unit:
+        return False
+    # Older temperature-only entities may omit device_class. Percent is ambiguous.
+    if unit=="°C":
+        return a.get("device_class") in (None,"temperature")
+    return unit=="%" and a.get("device_class")=="humidity"
+
+
+LEVELS=("low","medium","high")
+FIXED={
+    "low":("low","quiet","silent","min","minimum","lowfan","低","低风","低速","低风速","微风","静音","弱风"),
+    "medium":("medium","med","mid","middle","mediumfan","中","中风","中速","中风速"),
+    "high":("high","boost","turbo","max","maximum","highfan","高","高风","高速","高风速","强风"),
+}
+
+
+def fan_choices(a):
+    """Never infer fixed speed or its order from the HA list position."""
+    choices={k:[] for k in LEVELS}
     modes=a.get("fan_modes") or []
-    return (isinstance(modes,list) and len(set(names))==3 and a.get("fan_mode") in modes
-            and all(n and n in modes and n.lower() not in ("off","auto","on","unknown","unavailable")
-                    for n in names))
+    numbered={}
+    for name in modes if isinstance(modes,list) else ():
+        if not isinstance(name,str):
+            continue
+        token=re.sub(r"[\s_-]","",name.casefold())
+        for level in LEVELS:
+            if token in FIXED[level]:
+                choices[level].append(name)
+        match=re.fullmatch(r"(?:fan|speed|level|风速|档位)?([1-9]\d?)(?:档|挡|级)?",token)
+        if match:
+            numbered[int(match[1])]=name
+    if len(numbered)>=3:
+        order=sorted(numbered)
+        choices["low"].append(numbered[order[0]])
+        choices["medium"].extend(numbered[i] for i in order[1:-1])
+        choices["high"].append(numbered[order[-1]])
+    return choices
+
+
+def fan_mapping(c,a):
+    modes=a.get("fan_modes")
+    choices=fan_choices(a)
+    return (isinstance(modes,list) and a.get("fan_mode") in modes
+            and all(c[k] in choices[k] for k in LEVELS))
 
 
 def fresh(s,now):
@@ -69,7 +108,7 @@ def fresh(s,now):
 
 
 def sense(s,now,unit,lo,hi):
-    if fresh(s,now) and s.get("attributes",{}).get("unit_of_measurement")==unit:
+    if fresh(s,now) and measurement(s.get("attributes",{}),unit):
         return num(s.get("state"),lo,hi)
 
 
@@ -106,26 +145,74 @@ class Room:
         self.deadline=0
         self.stage=None
         self.since=self.fan_until=self.hold=self.fan_hold=0
-        self.pending={}
+        self.commands={}
         self.previous={}
-        self.faults=set()
 
-    def feedback(self,now,values):
+    def reconfigure(self,old,new):
+        # Same running AC. Keep manual overrides and in-flight confirmations.
+        if any(old[k]!=new[k] for k in ("temp","kp","ki")) or (
+                self.mode=="cool" and old["rh"]!=new["rh"]):
+            self.integral=self.deadline=0
+        if old["occupancy"]!=new["occupancy"]:
+            self.vacant=None
+            self.vacancy_floor=0
+        if any(old[k]!=new[k] for k in (*LEVELS,"fan","temp","night","morning")):
+            self.stage=None
+        if not new["fan"]:
+            self.commands.pop("fan_mode",None)
+
+    def record(self,row,kind,value,now,error=None):
+        previous=self.commands.get(kind,{})
+        attempt=previous.get("attempt",0)+1
+        cmd=dict(expected=value,at=now,attempt=attempt,phase="pending")
+        self.commands[kind]=cmd
+        if error:
+            self.fail(cmd,now,error)
+        row.setdefault("requests",{})[kind]=cmd.copy()
+
+    @staticmethod
+    def fail(cmd,now,error):
+        cool=cmd["attempt"]>=3
+        cmd.update(phase="cooldown" if cool else "retry",error=error,
+                   retry_at=now+(900 if cool else 60*cmd["attempt"]))
+
+    def feedback(self,now,values,row):
         for kind,value in values.items():
-            if kind in self.pending:
-                expected,sent=self.pending[kind]
-                if expected==value:
-                    del self.pending[kind]
-                elif now-sent>=180:
-                    self.faults.add(kind)
-                    del self.pending[kind]
-            elif kind in self.previous and value!=self.previous[kind] and value is not None:
+            cmd=self.commands.get(kind)
+            changed=kind in self.previous and value!=self.previous[kind] and value is not None
+            if cmd:
+                elapsed=max(0,now-cmd["at"])
+                if value==cmd["expected"]:
+                    cmd["phase"]="recovered" if "error" in cmd or cmd["attempt"]>1 else "confirmed"
+                    del self.commands[kind]
+                    changed=False
+                elif changed:
+                    cmd["phase"]="overridden"
+                    del self.commands[kind]
+                elif cmd["phase"]=="pending" and elapsed>=180:
+                    self.fail(cmd,now,"回读失败，超时")
+                elif cmd["phase"]=="cooldown" and now>=cmd["retry_at"]:
+                    cmd["phase"]="expired"
+                    del self.commands[kind]
+                row.setdefault("feedback",{})[kind]=dict(cmd,actual=value,elapsed=round(elapsed,1))
+            if changed:
                 if kind=="temperature":
                     self.hold=now+3600
                     self.integral=0
                 else:
                     self.fan_hold=now+1800
-        self.previous=values
+            if value is not None:
+                self.previous[kind]=value
+
+    def waiting(self,kind,now):
+        cmd=self.commands.get(kind)
+        if not cmd:
+            return None
+        if cmd["phase"]=="pending":
+            return "等待温度回读" if kind=="temperature" else "等待风档回读"
+        if now<cmd["retry_at"]:
+            return cmd["error"]+(" · 冷却中" if cmd["phase"]=="cooldown" else " · 等待重试")
+        return None
 
     def evaluate(self,c,states,local):
         now=local.timestamp()
@@ -151,11 +238,11 @@ class Room:
             self.integral=0
         if mode!=self.mode:
             self.previous.clear()
-            self.pending.clear()
+            self.commands.clear()
             self.integral=self.deadline=0
             self.stage=None
         self.last,self.mode=now,mode
-        self.feedback(now,dict(temperature=setting,fan_mode=current))
+        self.feedback(now,dict(temperature=setting,fan_mode=current),row)
         protected=bool(row["night"] and c.get("night_guard",True))
         row["protected"]=protected
         if presence!="off" or protected:
@@ -180,26 +267,29 @@ class Room:
             self.integral=0
             self.stage=None
             return dict(row,reason="温度无效或过期" if temp is None else "制冷需有效湿度")
-        if (None in (setting,internal,lo,hi,step) or not lo<=setting<=hi
-                or max(16,lo)>min(30,hi) or abs(1/step-round(1/step))>.0001):
-            return dict(row,reason="核对空调内温、设温和步长")
-        if "temperature" in self.faults:
-            return dict(row,reason="调温回读失败，暂停后再启用")
+        waiting=self.waiting("temperature",now)
         if now<self.hold:
             if c["fan"] and mode=="heat" and row["night"] and current==c["high"]:
                 self.airflow(c,a,row,now)
-            return dict(row,reason="手动调温优先")
-        if "temperature" in self.pending:
-            row["reason"]="等待温度回读"
-        elif now>=self.deadline-1:
-            result=pi(c,mode,target,temp,rh,internal,self.integral,max(16,lo),min(30,hi))
-            self.integral=result["integral"]
-            self.deadline=now+120
-            row.update(result,reason="保持设温")
-            if result["proposal"]!=setting:
-                row["set_temperature"]=result["proposal"]
+            return dict(row,reason="手动调温优先",manual=True)
+        if (None in (setting,internal,lo,hi,step) or not lo<=setting<=hi
+                or max(16,lo)>min(30,hi) or abs(1/step-round(1/step))>.0001):
+            row["reason"]="核对空调内温、设温和步长"
         else:
-            row["reason"]="等待下一次 PI 采样"
+            row["regulating"]=True
+            if waiting:
+                row["reason"]=waiting
+            elif now>=self.deadline-1:
+                result=pi(c,mode,target,temp,rh,internal,self.integral,max(16,lo),min(30,hi))
+                self.integral=result["integral"]
+                self.deadline=now+120
+                row.update(result,reason="保持设温")
+                if result["proposal"]!=setting:
+                    row["set_temperature"]=result["proposal"]
+                else:
+                    self.commands.pop("temperature",None)
+            else:
+                row["reason"]="等待下一次 PI 采样"
         if c["fan"] and mode=="heat":
             self.airflow(c,a,row,now)
         return row
@@ -207,6 +297,7 @@ class Room:
     def airflow(self,c,a,row,now):
         if not fan_mapping(c,a):
             row["fan_reason"]="风档映射不可用"
+            row["fan_invalid"]=True
             return
         cur=next((k for k in ("low","medium","high") if c[k]==row["fan"]),None)
         level=fan_level(round(row["target"]-row["temp"],3),cur,row["night"])
@@ -214,12 +305,12 @@ class Room:
             self.stage,self.since=level,now
         row["fan_level"]=level
         urgent=row["night"] and cur=="high"
-        if "fan_mode" in self.faults:
-            reason="调风回读失败"
-        elif "fan_mode" in self.pending:
-            reason="等待风档回读"
-        elif cur==level:
+        waiting=self.waiting("fan_mode",now)
+        if cur==level and self.commands.get("fan_mode",{}).get("phase")!="pending":
+            self.commands.pop("fan_mode",None)
             reason="保持风档"
+        elif waiting:
+            reason=waiting
         elif not urgent and now<self.fan_hold:
             reason="手动调风优先"
         elif not urgent and (now-self.since<119 or now<self.fan_until-1):

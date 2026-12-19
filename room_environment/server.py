@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from controller import Room, DEFAULT, check, quiet
+from controller import Room, DEFAULT, check, quiet, measurement, fan_choices, fan_mapping
 from presence import kind, paired_sources, sources
 
 HERE=Path(__file__).parent
@@ -47,14 +47,14 @@ def inventory(states):
     paired=set(pairs.values())
     for eid,s in sorted(states.items()):
         a=s.get("attributes",{})
-        unit=a.get("unit_of_measurement")
+        unit=next((u for u in ("°C","%") if measurement(a,u)),None)
         domain=eid.split(".")[0]
         typ=kind(s)
         if not typ and domain!="climate" and (domain!="sensor" or unit not in ("°C","%")):
             continue
         options.append(dict(id=eid,name=a.get("friendly_name",eid),unit=unit,kind=typ,
                             auxiliary=eid in paired,paired=eid in pairs,
-                            domain=domain,modes=a.get("fan_modes") or [],fan=a.get("fan_mode")))
+                            domain=domain,levels=fan_choices(a) if domain=="climate" else None))
     return options
 
 
@@ -120,12 +120,17 @@ class Manager:
             new["rev"]+=1
             with self.db:
                 self.db.execute("INSERT OR REPLACE INTO prefs VALUES(1,?)",(json.dumps(new),))
+            old=self.conf["rooms"].get(key) if action=="save" else None
             self.conf=new
             if action in ("pause","resume"):
                 self.controllers.clear()
                 self.rows.clear()
             else:
-                self.controllers.pop(key,None)
+                if (old and old["enabled"] and cfg["enabled"] and old["ac"]==cfg["ac"]
+                        and key in self.controllers):
+                    self.controllers[key].reconfigure(old,cfg)
+                else:
+                    self.controllers.pop(key,None)
                 self.rows.pop(key,None)
             self.wake.set()
             return self.public()
@@ -143,31 +148,44 @@ class Manager:
             if service not in row:
                 continue
             value=row[service]
+            stage="复核"
             try:
                 actual=self.call("states/"+c["ac"])
                 a=actual.get("attributes",{})
                 if (self.stop.is_set() or actual["state"]!=row["mode"] or
-                    a.get(attr)!=row["setting" if kind=="temperature" else "fan"]):
+                        a.get(attr)!=row["setting" if kind=="temperature" else "fan"]):
                     row[label]="设备状态变化，跳过"
-                    return
+                    continue
                 if kind=="fan_mode":
-                    if value not in (a.get("fan_modes") or []) or (
+                    if not fan_mapping(c,a) or (
                         value==c["high"] and quiet(c,datetime.now(zone))):
                         row[label]="时段或档位变化，跳过"
-                        return
+                        continue
+                stage="调用"
                 self.call("services/climate/"+service,{"entity_id":c["ac"],kind:value})
                 sent=time.time()
-                ctl.pending[kind]=(value,sent)
+                ctl.record(row,kind,value,sent)
                 if kind=="fan_mode":
                     ctl.fan_until=sent+300
                 row[label]="已请求 "+str(value)+("°C" if kind=="temperature" else "")
                 row[service+"_sent"]=True
                 print("climate", service, "requested",flush=True)
             except Exception as exc:
-                ctl.faults.add(kind)
-                row[label]="调用失败，检查设备后暂停再启用"
+                # Only carry a known status or class into the room log, never a raw response.
+                detail=str(exc) if re.fullmatch(r"HA HTTP [0-9]{3}",str(exc)) else type(exc).__name__
+                error=stage+"失败 · "+detail
+                ctl.record(row,kind,value,time.time(),error)
+                row[label]=error
                 print("climate",service,type(exc).__name__,flush=True)
-                return
+
+    @staticmethod
+    def status(row,ctl):
+        if row.get("mode") in ("off","dry","fan_only","auto","heat_cool"):
+            return "standby"
+        if (row.get("fan_invalid") or any("error" in cmd for cmd in ctl.commands.values())
+                or not (row.get("manual") or row.get("regulating"))):
+            return "issue"
+        return "manual" if row.get("manual") else "active"
 
     def cycle(self):
         with self.lock:
@@ -198,6 +216,7 @@ class Manager:
                 except Exception as exc:
                     print("room",key,type(exc).__name__,flush=True)
                     row=dict(time=int(time.time()),reason="设备数据异常，跳过本轮")
+                row["status"]="paused" if paused else self.status(row,ctl)
                 self.rows[key]=row
                 with self.db:
                     self.db.execute("INSERT INTO log VALUES(?,?,?)",
