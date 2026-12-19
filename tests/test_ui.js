@@ -78,6 +78,15 @@ test("fixed speed dropdowns only offer the matching level",()=>{
   }
 });
 
+test("prepared and cancelled requests do not count as sent attempts",()=>{
+  const {context}=page();
+  for(const phase of ["prepared","cancelled","not_sent"]){
+    context.row={requests:{temperature:{phase,expected:22}}};
+    const line=vm.runInNewContext('details(row,"temperature")',context);
+    assert.equal(line,"未发送 · 目标 22°C");
+  }
+});
+
 test("per-room daily time, missing sensor and inflight action stay visible on pause",()=>{
   const p=page();
   const data={paused:true,rooms:{r1:{name:"测试",enabled:true}},today:"2026-12-20",
@@ -85,7 +94,7 @@ test("per-room daily time, missing sensor and inflight action stay visible on pa
     rows:{r1:{sensors:{temp:{issue:"缺少实体"}}}},devices:[],last:Date.now()/1000,
     inflight:[{room:"r1",kind:"temperature",value:22}]};
   p.show(data);
-  assert.match(p.get("#inflight").textContent,/测试.*22.*已提交/);
+  assert.match(p.get("#inflight").textContent,/测试.*22.*请求已发出.*等待 HA 响应/);
   const card=JSON.stringify(p.get("#cards").children);
   assert.match(card,/今日节电模式时长/);
   assert.match(card,/01:02:03/);

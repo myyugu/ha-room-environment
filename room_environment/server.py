@@ -6,6 +6,7 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,13 +24,27 @@ FILES={"/":("index.html","text/html"),"/ui.js":("ui.js","text/javascript"),
        "/style.css":("style.css","text/css")}
 
 
-def api(path,body=None):
+class DispatchCancelled(Exception):
+    """No HTTP service request was written."""
+
+
+def api(path,body=None,*,dispatch=None):
     conn=http.client.HTTPConnection("supervisor",80,timeout=6)
     try:
         headers={"Authorization":"Bearer "+os.environ["SUPERVISOR_TOKEN"],
                  "Content-Type":"application/json"}
-        conn.request("GET" if body is None else "POST","/core/api/"+path,
-                     None if body is None else json.dumps(body).encode(),headers)
+        args=("GET" if body is None else "POST","/core/api/"+path,
+              None if body is None else json.dumps(body).encode(),headers)
+        if path.startswith("services/"):
+            if dispatch is None:
+                raise ValueError("service writes require a dispatch gate")
+            # DNS and connect are cancellable preparation. Never reconnect inside
+            # the write gate. HTTPConnection.request writes headers and body.
+            conn.connect()
+            conn.auto_open=False
+            dispatch(lambda: conn.request(*args))
+        else:
+            conn.request(*args)
         res=conn.getresponse()
         if res.status not in (200,201):
             raise RuntimeError("HA HTTP "+str(res.status))
@@ -65,6 +80,7 @@ class Manager:
         self.call=request
         self.db=sqlite3.connect(path,check_same_thread=False)
         self.lock=threading.RLock()
+        self.write_gates={f"r{i}":threading.Lock() for i in range(1,13)}
         self.wake=threading.Event()
         self.stop=threading.Event()
         self.db.executescript("""
@@ -107,6 +123,22 @@ class Manager:
             states=entities(self.call("states"))
             cfg=msg.get("config")
             check(cfg,states)
+        else:
+            cfg=None
+        if action in ("pause","resume"):
+            gates=self.write_gates.values()
+        elif isinstance(key,str) and key in self.write_gates:
+            gates=(self.write_gates[key],)
+        else:
+            raise ValueError("无效房间")
+        # Lock order is always room gate(s) in numeric order, then state.
+        # Never wait for a socket while holding the shared state lock.
+        with ExitStack() as stack:
+            for gate in gates:
+                stack.enter_context(gate)
+            return self._configure(msg,action,key,cfg)
+
+    def _configure(self,msg,action,key,cfg):
         with self.lock:
             new=json.loads(json.dumps(self.conf))
             rooms=new["rooms"]
@@ -115,8 +147,6 @@ class Manager:
             if action in ("pause","resume"):
                 new["paused"]=action=="pause"
             else:
-                if not isinstance(key,str) or not re.fullmatch(r"r(?:[1-9]|1[0-2])",key):
-                    raise ValueError("无效房间")
                 if action=="save":
                     if any(c["ac"]==cfg["ac"] for k,c in rooms.items() if k!=key):
                         raise ValueError("该空调已绑定，不能重复控制")
@@ -182,6 +212,15 @@ class Manager:
                 if kind=="fan_mode":
                     ctl.fan_until=max(ctl.fan_until,cmd["at"]+300)
 
+    def _validate_write(self,key,c,generation,row,zone,kind,value,attrs,now):
+        if not self._allowed(key,c,generation):
+            raise DispatchCancelled("暂停或配置变化，取消")
+        if not sampling.usable_at(row,now) or not -10<=now-row["time"]<=30:
+            raise DispatchCancelled("采样过期，取消")
+        if kind=="fan_mode" and (not fan_mapping(c,attrs) or
+                (value==c["high"] and quiet(c,datetime.fromtimestamp(now,zone)))):
+            raise DispatchCancelled("时段或档位变化，跳过")
+
     def send(self,c,ctl,row,zone,key,generation):
         ac=c["ac"]
         for kind,attr,label in (("temperature","setting","reason"),("fan_mode","fan","fan_reason")):
@@ -202,45 +241,54 @@ class Manager:
                     row[label]="设备状态变化，跳过"
                     row["delivery_issue"]=True
                     continue
+                stage="连接"
+                cmd=None
                 with self.lock:
                     now=time.time()
-                    if not self._allowed(key,c,generation):
-                        row[label]="暂停或配置变化，取消"
-                        row["delivery_issue"]=True
-                        continue
-                    if not sampling.usable_at(row,now) or not -10<=now-row["time"]<=30:
-                        row[label]="采样过期，取消"
-                        row["delivery_issue"]=True
-                        continue
-                    if kind=="fan_mode" and (not fan_mapping(c,a) or
-                            (value==c["high"] and quiet(c,datetime.fromtimestamp(now,zone)))):
-                        row[label]="时段或档位变化，跳过"
-                        row["delivery_issue"]=True
-                        continue
-                    # Dispatch commit point. Pause shares this lock. Only this admitted
-                    # operation may finish after pause, never the next operation.
-                    stage="登记"
-                    ctl.record(row,kind,value,now)
-                    cmd=ctl.commands[kind]
-                    with self.db:
-                        self._persist(ac,row["mode"],kind,cmd)
-                    self.inflight[ac]=dict(room=key,kind=kind,value=value,at=int(now))
-                stage="调用"
-                self.call("services/climate/"+service,{"entity_id":ac,kind:value})
+                    self._validate_write(key,c,generation,row,zone,kind,value,a,now)
+                    # A prepared intent is neither a pending ACK nor a restart retry.
+                    row.setdefault("requests",{})[kind]=dict(phase="prepared",at=now,expected=value)
+
+                def dispatch(write):
+                    nonlocal stage,cmd
+                    with self.write_gates[key]:
+                        with self.lock:
+                            now=time.time()
+                            self._validate_write(key,c,generation,row,zone,kind,value,a,now)
+                            stage="登记"
+                            ctl.record(row,kind,value,now)
+                            cmd=ctl.commands[kind]
+                            with self.db:
+                                self._persist(ac,row["mode"],kind,cmd)
+                        # Pause cannot acknowledge between journaling and writing.
+                        # Keep only this room's gate until the full POST is written.
+                        stage="发送"
+                        write()
+                        stage="调用"
+                        with self.lock:
+                            self.inflight[ac]=dict(room=key,kind=kind,value=value,at=int(time.time()))
+                            row[service+"_sent"]=True
+
+                self.call("services/climate/"+service,{"entity_id":ac,kind:value},dispatch=dispatch)
                 if kind=="fan_mode":
                     with self.lock:
                         ctl.fan_until=time.time()+300
                 row[label]="已请求 "+str(value)+("°C" if kind=="temperature" else "")
-                row[service+"_sent"]=True
+            except DispatchCancelled as exc:
+                row[label]=str(exc)
+                row["delivery_issue"]=True
+                row.setdefault("requests",{})[kind]=dict(phase="cancelled",expected=value)
             except Exception as exc:
                 detail=str(exc) if re.fullmatch(r"HA HTTP [0-9]{3}",str(exc)) else type(exc).__name__
                 error=stage+"失败 · "+detail
                 row[label]=error
                 row["delivery_issue"]=True
                 with self.lock:
-                    if stage=="调用":
+                    if stage=="连接":
+                        row["requests"][kind].update(phase="not_sent",error=error)
+                    elif stage in ("发送","调用"):
                         ctl.fail(cmd,time.time(),error)
-                        if isinstance(exc,(TimeoutError,ConnectionError)):
+                        if stage=="发送" or isinstance(exc,(TimeoutError,ConnectionError)):
                             cmd["retry_at"]=max(cmd["retry_at"],cmd["at"]+180)
                         row["requests"][kind]=cmd.copy()
                         with self.db:

@@ -83,7 +83,7 @@ function render(){
   $("#stamp").textContent="采集批次 "+clock(state.last);
   notice("#inflight",(state.inflight||[]).map(f=>
     (state.rooms[f.room]?.name||"房间")+" · "+(f.kind==="fan_mode"?"调风":"调温")+" "+f.value+
-    " 已提交，等待返回。暂停后已提交的指令仍可能完成。").join(" "));
+    " 请求已发出，等待 HA 响应。暂停后该指令仍可能生效。").join(" "));
   $("#pause").textContent=state.paused?"恢复全屋":"全部暂停";
   $("#pause").disabled=false;
   $("#add").disabled=$("#begin").disabled=!state.devices.length||all.length>=12;
@@ -235,7 +235,13 @@ function details(r,kind){
     lines.push("第"+f.attempt+"次 · "+f.expected+unit+" → "+(f.actual??"—")+unit+" · "+phase+" "+f.elapsed+" 秒");
     if(f.error&&!lines[0]?.includes(f.error))lines.push(f.error);
   }
-  if(cmd)lines.push(clock(cmd.at)+" · 第"+cmd.attempt+"次 · 目标 "+cmd.expected+unit);
+  if(cmd){
+    if(["prepared","cancelled","not_sent"].includes(cmd.phase)){
+      lines.push("未发送 · 目标 "+cmd.expected+unit);
+    }else{
+      lines.push(clock(cmd.at)+" · 第"+cmd.attempt+"次 · 目标 "+cmd.expected+unit);
+    }
+  }
   return lines.filter(Boolean).join("\n")||"—";
 }
 async function historyView(key,c){

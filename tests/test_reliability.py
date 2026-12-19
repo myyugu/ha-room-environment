@@ -21,7 +21,7 @@ class Reliability(unittest.TestCase):
         self.manager=server.Manager(":memory:",self.fake)
         self.addCleanup(self.manager.db.close)
 
-    def fake(self,path,body=None):
+    def fake(self,path,body=None,*,dispatch=None):
         if path=="states":
             return list(self.s.values())
         if path.startswith("states/"):
@@ -29,7 +29,7 @@ class Reliability(unittest.TestCase):
                 raise OSError("must stay out of the log")
             return self.s[CFG["ac"]]
         kind=path.split("/set_")[1]
-        self.calls.append((self.sec,kind,body[kind]))
+        dispatch(lambda:self.calls.append((self.sec,kind,body[kind])))
         if kind in self.broken:
             raise TimeoutError("must stay out of the log")
         return []

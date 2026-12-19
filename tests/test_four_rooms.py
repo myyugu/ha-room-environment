@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
-from threading import Event
+import socket
+from threading import Event, Thread
 import time
 import unittest
 from unittest.mock import patch
@@ -64,8 +65,10 @@ class FourRooms(unittest.TestCase):
             worker.join(3)
             self.assertFalse(worker.is_alive())
 
-    def fake(self,path,body=None):
+    def fake(self,path,body=None,*,dispatch=None):
         if path==self.error:
+            if dispatch:
+                dispatch(lambda:None)
             raise TimeoutError()
         if path=="config":
             return dict(unit_system={"temperature":"°C"},time_zone="UTC")
@@ -88,7 +91,7 @@ class FourRooms(unittest.TestCase):
             return self.s[ac]
         if path.startswith("services/"):
             ac=body["entity_id"]
-            self.calls.append((ac,path))
+            dispatch(lambda:self.calls.append((ac,path)))
             if ac=="climate.a4":
                 self.fast.set()
             if self.block==("write",ac):
@@ -173,6 +176,144 @@ class FourRooms(unittest.TestCase):
         self.join()
         self.assertEqual(len(self.calls),before)
         self.assertNotIn("climate.a1",[a for a,_ in self.calls])
+
+    def wire(self,stop_at):
+        """Use production request serialization and a private socket pair for room 1."""
+        client,self.peer=socket.socketpair()
+        self.addCleanup(client.close)
+        self.addCleanup(self.peer.close)
+        self.peer.settimeout(2)
+        self.writing=Event()
+        self.waiting=Event()
+        self.received=b""
+        self.respond=Event()
+        self.addCleanup(self.respond.set)
+        case=self
+
+        class LocalConnection(server.http.client.HTTPConnection):
+            def connect(self):
+                self.sock=client
+                if stop_at=="connect":
+                    case.entered.set()
+                    case.release.wait(4)
+                if stop_at=="connect_error":
+                    raise ConnectionRefusedError()
+
+            def send(self,data):
+                if not case.writing.is_set():
+                    case.writing.set()
+                    if stop_at=="before_first_byte":
+                        case.entered.set()
+                        case.release.wait(4)
+                elif stop_at=="body_error":
+                    raise BrokenPipeError()
+                super().send(data)
+
+            def getresponse(self):
+                with case.peer.makefile("rb") as f:
+                    request=f.readline()
+                    headers=server.http.client.parse_headers(f)
+                    case.received=request+f.read(int(headers["Content-Length"]))
+                case.waiting.set()
+                case.respond.wait(4)
+                case.peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+                return super().getresponse()
+
+        self.enterContext(patch.dict(server.os.environ,SUPERVISOR_TOKEN="demo"))
+        self.enterContext(patch.object(server.http.client,"HTTPConnection",LocalConnection))
+
+        def route(path,body=None,*,dispatch=None):
+            if dispatch and body["entity_id"]=="climate.a1":
+                return server.api(path,body,dispatch=dispatch)
+            return self.fake(path,body,dispatch=dispatch)
+        self.m.call=route
+
+    def cancelled_before_send(self,action,kind):
+        self.wire("connect")
+        self.demand()
+        if kind=="fan_mode":
+            self.cfg["r1"].update(fan=True,night="11:00",morning="14:00",night_guard=False)
+            self.s["climate.a1"]["attributes"].update(temperature=22,fan_mode="boost")
+        self.sample(wait=False)
+        self.assertTrue(self.entered.wait(2))
+        self.assertTrue(self.fast.wait(2))
+        self.assertNotIn("r1",[f["room"] for f in self.m.public()["inflight"]])
+        reply=self.change(action)
+        self.assertTrue(reply["paused"] or not reply["rooms"]["r1"]["enabled"])
+        self.assertNotIn("r1",[f["room"] for f in reply["inflight"]])
+        # Even a quick resume must not resurrect the old intent.
+        self.change("resume" if action=="pause" else "toggle")
+        self.release.set()
+        self.join()
+        self.assertFalse(self.writing.is_set())
+        self.assertEqual(self.peer.recv(1),b"")
+        self.assertFalse(self.m.db.execute("SELECT 1 FROM delivery WHERE ac='climate.a1'").fetchone())
+        row=self.m.history("r1")[-1]
+        self.assertEqual(row["requests"][kind]["phase"],"cancelled")
+        self.assertNotIn("set_"+kind+"_sent",row)
+
+    def test_pause_cancels_prepared_temperature_before_first_http_byte(self):
+        self.cancelled_before_send("pause","temperature")
+
+    def test_room_pause_cancels_prepared_fan_before_first_http_byte(self):
+        self.cancelled_before_send("toggle","fan_mode")
+
+    def test_pause_cannot_ack_between_durable_record_and_first_byte(self):
+        self.wire("before_first_byte")
+        self.demand()
+        self.sample(wait=False)
+        self.assertTrue(self.entered.wait(2))
+        self.assertTrue(self.fast.wait(2))
+        with self.m.lock:
+            self.assertTrue(self.m.db.execute("SELECT 1 FROM delivery WHERE ac='climate.a1'").fetchone())
+        self.assertNotIn("r1",[f["room"] for f in self.m.public()["inflight"]])
+        self.assertFalse(self.change("toggle","r4")["rooms"]["r4"]["enabled"])
+        result=[]
+        started=Event()
+        done=Event()
+        def pause():
+            started.set()
+            result.append(self.change("pause"))
+            done.set()
+        worker=Thread(target=pause,daemon=True)
+        worker.start()
+        self.assertTrue(started.wait(1))
+        self.assertFalse(done.wait(.1))
+        self.release.set()
+        self.assertTrue(self.waiting.wait(2))
+        worker.join(2)
+        self.assertTrue(done.is_set())
+        self.assertTrue(result[0]["paused"])
+        self.assertEqual([v["room"] for v in result[0]["inflight"]],["r1"])
+        request,body=self.received.split(b"\r\n")
+        self.assertEqual(request,b"POST /core/api/services/climate/set_temperature HTTP/1.1")
+        self.assertEqual(json.loads(body),dict(entity_id="climate.a1",temperature=22))
+        self.respond.set()
+        self.join()
+        self.assertFalse(self.m.public()["inflight"])
+        self.assertEqual(self.peer.recv(1),b"")
+
+    def test_connect_error_does_not_create_pending_request(self):
+        self.wire("connect_error")
+        self.demand()
+        row=self.sample()["rows"]["r1"]
+        self.assertFalse(self.writing.is_set())
+        self.assertEqual(row["requests"]["temperature"]["phase"],"not_sent")
+        self.assertFalse(row["temperature_pending"])
+        self.assertFalse(self.m.public()["inflight"])
+
+    def test_incomplete_http_body_is_uncertain_and_not_replayed(self):
+        self.wire("body_error")
+        self.demand()
+        row=self.sample()["rows"]["r1"]
+        self.assertTrue(self.peer.recv(1024).startswith(b"POST "))
+        self.assertNotIn("set_temperature_sent",row)
+        self.assertFalse(self.m.public()["inflight"])
+        self.assertIn("发送失败",row["reason"])
+        self.assertTrue(row["temperature_pending"])
+        self.m.call=self.fake
+        self.sample(120)
+        self.assertNotIn("climate.a1",[ac for ac,_ in self.calls])
 
     def test_active_request_visible_pause_blocks_second_action_no_duplicate(self):
         self.demand()

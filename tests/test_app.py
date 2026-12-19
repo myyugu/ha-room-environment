@@ -154,7 +154,7 @@ class Lifecycle(unittest.TestCase):
         self.m.db.close()
         self.tmp.cleanup()
 
-    def api(self,path,body=None):
+    def api(self,path,body=None,*,dispatch=None):
         if path=="config":
             return dict(unit_system={"temperature":"°C"},time_zone="UTC")
         if path=="states":
@@ -164,7 +164,7 @@ class Lifecycle(unittest.TestCase):
         if path=="states/climate.test":
             return self.s[CFG["ac"]]
         if body is not None:
-            self.writes.append((path,body))
+            dispatch(lambda:self.writes.append((path,body)))
             return []
         raise AssertionError(path)
 
