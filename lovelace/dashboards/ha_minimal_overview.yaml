@@ -1,0 +1,23 @@
+# Install this as an administrator-only YAML dashboard (see lovelace/README.md).
+# Replace addon_slug with the installed App slug. No entity ids need mapping.
+kiosk_mode:
+  hide_header: false
+  mobile_settings:
+    hide_header: true
+    ignore_entity_settings: true
+title: 家庭环境控制
+views:
+  - title: 家庭环境
+    path: overview
+    theme: minimal_warm
+    type: custom:grid-layout
+    layout:
+      grid-template-columns: minmax(0, 1fr)
+      margin: 0
+      padding: 0
+    cards:
+      - type: custom:room-environment-card
+        addon_slug: room_environment
+        card_mod:
+          style: |
+            :host { --ha-card-border-width: 0; --ha-card-box-shadow: none; }

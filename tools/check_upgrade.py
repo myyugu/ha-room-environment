@@ -4,13 +4,30 @@ from pathlib import Path
 sys.path.insert(0,"room_environment")
 import controller,server
 from inspect import getsource
+from math import floor
+from random import Random
 def original(tag,path):
     return subprocess.check_output(["git","show",tag+":room_environment/"+path]).decode("utf-8")
-for tag in ["v1.0.0","v1.1.0","v1.1.1","v1.1.2"]:
-    assert getsource(controller.pi).strip() in original(tag,"controller.py")
+for tag in ["v1.0.0","v1.1.0","v1.1.1","v1.1.2","v1.2.0"]:
+    # Execute each released PI function in isolation and compare all unaffected
+    # values for deterministic samples, including absolute clamps and cooling.
+    src=original(tag,"controller.py").split("\ndef pi(",1)[1].split("\ndef ",1)[0]
+    old={"floor":floor}
+    exec("def pi("+src,old)
+    rng=Random(4321)
+    for _ in range(1584):
+        cfg=dict(kp=rng.choice([.1,1,1.4,2,3]),ki=rng.choice([0,.2,.3,.8,1]))
+        mode=rng.choice(["heat","cool"])
+        args=(cfg,mode,rng.uniform(17,27),rng.uniform(17,27),rng.uniform(30,95),
+              rng.uniform(18,29),rng.uniform(-3,3),16,30)
+        before,new=old["pi"](*args),controller.pi(*args)
+        if mode=="heat" and before["output"]<=-1.8:
+            offset=-3-floor(round(-1.8-before["output"],5))
+            before=dict(before,offset=offset,proposal=max(16,min(30,floor(args[5]+offset+.5))))
+        assert before==new
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)
-        for fname in ["server.py","controller.py"]+([] if tag=="v1.0.0" else ["presence.py"]):
+        for fname in ["server.py","controller.py"]+([] if tag=="v1.0.0" else ["presence.py"])+(["sampling.py","eco.py"] if tag=="v1.2.0" else []):
             (path/fname).write_text(original(tag,fname),encoding="utf8")
         subprocess.run([sys.executable,"-B","-c",'''
 from server import Manager,DEFAULT
@@ -75,4 +92,4 @@ m.db.close()
         if tag=="v1.1.2":
             assert m.conf["paused"] and m.conf["rev"]==15 and m.conf["rooms"]==expected["rooms"]
         m.db.close()
-        print(tag,"-> 1.2.0 -> old -> 1.2.0 OK; four rooms, settings, history, daily time, integrity and PI checked")
+        print(tag,"-> 1.3.0 -> old -> 1.3.0 OK; four rooms, settings, history, daily time, integrity and PI checked")

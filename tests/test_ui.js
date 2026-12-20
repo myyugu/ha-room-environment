@@ -5,11 +5,14 @@ const {readFileSync}=require("node:fs");
 const vm=require("node:vm");
 const path=require("node:path");
 
-function page(){
+function page(fetch=()=>new Promise(()=>{})){
   const nodes={};
   function element(){
     return {
-      children:[],
+      children:[],dataset:{},style:{},classList:{toggle(){}},
+      get lastChild(){return this.children.at(-1)},
+      addEventListener(){},setAttribute(){},removeAttribute(){},remove(){},
+      prepend(...items){this.children.unshift(...items)},
       append(...items){this.children.push(...items)},
       add(item){this.children.push(item)},
       replaceChildren(...items){this.children=items}
@@ -18,15 +21,19 @@ function page(){
   const get=id=>nodes[id]??=element();
   get("#form").elements={namedItem:get};
   const context={
-    document:{querySelector:get,querySelectorAll:()=>[],createElement:element},
+    window:{addEventListener(){}},location:{hash:""},history:{},AbortController,setTimeout(){},clearTimeout(){},clearInterval(){},
+    document:{addEventListener(){},createElementNS:()=>element(),querySelector:get,querySelectorAll:()=>[],createElement:element},
     Option:function(text,value){return {text,value}},
-    fetch:()=>new Promise(()=>{}), setInterval:()=>{}
+    fetch, setInterval:()=>{}
   };
   const js=readFileSync(path.join(__dirname,"../room_environment/ui.js"),"utf8");
-  vm.runInNewContext(js,context);
+  // Observe the shipped mount's private state only in this test VM.
+  vm.runInNewContext(js.replace("return {destroy(){","globalThis.probe=expr=>eval(expr);return {destroy(){")+
+    "\nmountRoomEnvironment();",context);
+  for(const f of ["details","duration","refresh","send","segments"])context[f]=(...args)=>context.probe(f)(...args);
   return {context,get,show:data=>{
     context.data=data;
-    vm.runInNewContext("state=data;render()",context);
+    context.probe("state=data;render()");
     return get("#running").textContent;
   }};
 }
@@ -40,9 +47,9 @@ test("dashboard separates paused, enabled, active, idle and disconnected",()=>{
   data.rooms.r1.enabled=true;
   assert.equal(p.show(data),"等待采样");
   for(const [status,label] of Object.entries({active:"自动控制",standby:"待机",issue:"需核对"})){
-    data.rows.r1={status,temp:20,target:20};
+    data.rows.r1={status,time:data.last,temp:20,target:20};
     assert.equal(p.show(data),"1 间"+label);
-    const flag=p.get("#cards").children[0].children[0].children[1];
+    const flag=p.get("#cards").children[0].children[0].children[5];
     assert.equal(flag.textContent,status==="active"?"达标":label);
   }
   data.rooms.r2={name:"B",enabled:true};
@@ -72,7 +79,7 @@ test("display diagnostics and handle legacy history",()=>{
 test("fixed speed dropdowns only offer the matching level",()=>{
   const {context,get}=page();
   get("ac").value="climate.test";
-  vm.runInNewContext('state={devices:[{id:"climate.test",levels:{low:["低风"],medium:["中风"],high:["高风"]}}]}; fans()',context);
+  context.probe('state={devices:[{id:"climate.test",levels:{low:["低风"],medium:["中风"],high:["高风"]}}]}; fans()');
   for(const [key,level] of [["low","低风"],["medium","中风"],["high","高风"]]){
     assert.deepEqual(get(key).children.map(e=>e.value),["",level]);
   }
@@ -82,7 +89,7 @@ test("prepared and cancelled requests do not count as sent attempts",()=>{
   const {context}=page();
   for(const phase of ["prepared","cancelled","not_sent"]){
     context.row={requests:{temperature:{phase,expected:22}}};
-    const line=vm.runInNewContext('details(row,"temperature")',context);
+    const line=context.probe('details(row,"temperature")');
     assert.equal(line,"未发送 · 目标 22°C");
   }
 });
@@ -95,10 +102,75 @@ test("per-room daily time, missing sensor and inflight action stay visible on pa
     inflight:[{room:"r1",kind:"temperature",value:22}]};
   p.show(data);
   assert.match(p.get("#inflight").textContent,/测试.*22.*请求已发出.*等待 HA 响应/);
-  const card=JSON.stringify(p.get("#cards").children);
-  assert.match(card,/今日节电模式时长/);
+  const card=JSON.stringify([p.get("#current").children,p.get("#diagnosticRows").children]);
+  assert.match(card,/今日节电时长/);
   assert.match(card,/01:02:03/);
   assert.match(card,/缺少实体/);
   assert.equal(p.context.duration(0),"00:00:00");
   assert.equal(p.context.duration(null),"—");
+});
+
+function pending(){
+  const calls=[];
+  const p=page((url,options)=>new Promise((resolve,reject)=>{
+    calls.push({url,options,reject,complete:rev=>resolve({ok:true,json:async()=>({
+      rooms:{},rows:{},devices:[],rev,last:Date.now()/1000,paused:true
+    })})});
+  }));
+  return {...p,calls,read:expr=>p.context.probe(expr)};
+}
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+test("slow initial GET survives polling and foreground reads",async()=>{
+  const p=pending();
+  for(let i=0;i<5;i++)p.context.refresh();
+  assert.equal(p.calls.length,1);
+  p.calls[0].complete(11);await flush();
+  assert.equal(p.read("state.rev"),11);
+  p.context.refresh();p.calls[1].complete(12);await flush();
+  assert.equal(p.read("state.rev"),12);
+});
+test("both obsolete GET outcomes are ignored after a write",async()=>{
+  for(const success of [true,false]){
+    const p=pending();
+    p.calls[0].complete(3);await flush();
+    p.context.refresh();
+    const post=p.context.send("pause");
+    assert.ok(p.calls[1].options.signal.aborted);
+    p.calls[2].complete(4);await post;
+    p.context.refresh();p.calls[3].complete(5);await flush();
+    if(success)p.calls[1].complete(3);
+    else p.calls[1].reject(Error("late"));
+    await flush();
+    assert.equal(p.read("state.rev"),5);
+    assert.equal(p.read("offline"),false);
+  }
+});
+test("first error has no stale readings, later failure keeps last state",async()=>{
+  const p=pending();
+  p.calls[0].reject(Error("offline"));await flush();
+  assert.match(p.get("#firstInfo").textContent,/尚未收到/);
+  assert.equal(p.get("#retry").hidden,false);
+  p.context.refresh();p.calls[1].complete(5);await flush();
+  p.context.refresh();p.calls[2].reject(Error("offline"));await flush();
+  assert.match(p.get("#alert").textContent,/上次读数/);
+  assert.equal(p.read("state.rev"),5);
+});
+test("an uncertain write is not retried and blocks another toggle until a GET",async()=>{
+  const p=pending();
+  p.calls[0].complete(4);await flush();
+  const send=p.context.send("resume");
+  p.calls[1].reject(Error("network"));await send;
+  await p.context.send("resume");
+  assert.equal(p.calls.length,2);
+  p.context.refresh();p.calls[2].complete(5);await flush();
+  assert.equal(p.calls.filter(c=>c.options.method==="POST").length,1);
+  assert.equal(p.read("uncertain"),false);
+});
+
+test("chart leaves missing minutes and invalid measurements blank",()=>{
+  const {segments}=page().context;
+  const data=[20,21,null,22,23,24].map((temp,i)=>({time:[0,60,80,100,220,281][i],temp}));
+  const groups=segments(data,"temp");
+  assert.deepEqual(Array.from(groups,g=>Array.from(g,p=>p.time)),[[0,60],[100],[220,281]]);
+  assert.equal(segments(data,"rh").length,0);
 });

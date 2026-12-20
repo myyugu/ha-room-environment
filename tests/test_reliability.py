@@ -13,7 +13,9 @@ class Reliability(unittest.TestCase):
         self.a=self.s[CFG["ac"]]["attributes"]
         self.a.update(fan_modes=["自动","高风","低风","中风"],fan_mode="自动",
                       temperature=22,current_temperature=24)
-        self.c=dict(CFG,fan=True,low="低风",medium="中风",high="高风")
+        # Keep this fan/retry fixture in the unchanged PI range. Independent
+        # temperature boundary tests exercise the expanded heating response.
+        self.c=dict(CFG,kp=1.0,ki=.2,fan=True,low="低风",medium="中风",high="高风")
         self.s[CFG["temp"]]["state"]="20.9"
         self.room=ctl.Room()
         self.calls=[]

@@ -98,6 +98,8 @@ def pi(c,mode,target,temp,rh,internal,integral,lo,hi):
     integral=round(max(-3,min(3,integral+err)),4)
     output=round(c["kp"]*err+c["ki"]*integral,5)
     offset=sum(output>=x for x in (-.8,-.2,.8,1.5))-2
+    if mode=="heat" and output<=-1.8:
+        offset=-3-floor(round(-1.8-output,5))
     proposal=max(lo,min(hi,floor(internal+offset+.5)))
     return dict(error=err,integral=integral,output=output,offset=offset,proposal=proposal)
 

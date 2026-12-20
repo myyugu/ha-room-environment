@@ -1,0 +1,31 @@
+minimal_warm:
+  # 基础背景与表面色
+  primary-background-color: "#F8F7F4"
+  secondary-background-color: "#F8F7F4"
+  card-background-color: "#FFFFFF"
+  ha-card-background: "#FFFFFF"
+
+  # 文字色
+  primary-text-color: "#1F2429"
+  secondary-text-color: "#666A71"
+  disabled-text-color: "#B0B3B8"
+
+  # 强调色（低饱和度雾霾蓝）
+  primary-color: "#5B7B9A"
+  accent-color: "#5B7B9A"
+  state-active-color: "#5B7B9A"
+
+  # 彻底去掉默认边框与阴影，靠色差区分层级
+  ha-card-border-width: "0px"
+  ha-card-border-radius: "18px"
+  ha-card-box-shadow: "none"
+
+  # 开关与分割线
+  switch-checked-button-color: "#FFFFFF"
+  switch-checked-track-color: "#5B7B9A"
+  switch-unchecked-button-color: "#FFFFFF"
+  switch-unchecked-track-color: "#E2E0DC"
+  divider-color: "#EFECE7"
+
+  # 字体与排版
+  primary-font-family: "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', sans-serif"
