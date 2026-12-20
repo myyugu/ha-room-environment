@@ -742,7 +742,7 @@ observer?.observe($("#trend"));
 route(false);refresh();
 const poll=setInterval(()=>{if(!document.hidden)refresh()},POLL);
 return {destroy(){
-  teardown.abort();writing?.abort();observer?.disconnect();clearInterval(poll);cancelRead();clearTrend();
+  teardown.abort();writing?.abort();observer?.disconnect();clearInterval(poll);cancelRead();clearTrend();visuals?.destroy();
   if(native)routeLocation.onChange=null;
 }};
 }

@@ -105,9 +105,32 @@ async function main(){
         const snapshot=await (await page.request.get(url+"/status")).json();
         const actual=Object.keys(snapshot.eco_days.r1).sort().slice(-7);
         assert.deepEqual(dates,actual);
-        const colors=await bars.evaluateAll(els=>els.map(e=>[e.getAttribute("j"),getComputedStyle(e).fill]));
-        assert.equal(colors.at(-1)[1],"rgb(91, 123, 154)",JSON.stringify(colors));
-        assert.ok(colors.slice(0,-1).every(e=>e[1]==="rgb(230, 229, 225)"),JSON.stringify(colors));
+        // The official component replaces its SVG during redraw. Measure all
+        // marks in a single active frame, not through previous node handles.
+        await page.waitForFunction(()=>{
+          const native=document.querySelector("room-environment-card")?.shadowRoot?.querySelector("#nativeBars apexcharts-card");
+          const marks=[...(native?.shadowRoot?.querySelectorAll(".apexcharts-bar-area")??[])];
+          return marks.length===7&&marks.every(e=>e.isConnected&&getComputedStyle(e).fill===
+            (e.getAttribute("j")==="6"?"rgb(91, 123, 154)":"rgb(230, 229, 225)"));
+        },null,{timeout:7000});
+        if(width===393){
+          const fallback=await page.evaluate(async ()=>{
+            const sr=document.querySelector("room-environment-card").shadowRoot,
+              native=sr.querySelector("#nativeBars apexcharts-card"),
+              mark=native.shadowRoot.querySelector('.apexcharts-bar-area[j="6"]');
+            const parent=mark.parentElement;
+            mark.remove();
+            await new Promise(r=>requestAnimationFrame(r));
+            const visible=!sr.querySelector("#bars").classList.contains("sr-only")&&
+              sr.querySelector("#nativeBars").classList.contains("nativePreparing");
+            parent.append(mark);
+            return visible;
+          });
+          assert.equal(fallback,true);
+          await card.locator("#nativeBars:not(.nativePreparing) .apexcharts-bar-area").first().waitFor();
+          assert.equal(await card.locator("#bars.sr-only").count(),1);
+          console.log("PASS readable fallback visible during chart redraw; official plot returns only after full marks");
+        }
         console.log("PASS renders seven canonical HA dates and today's color via upstream apexcharts-card",width,tz,dates.join(","));
       }
       assert.deepEqual(await overflow(),[]);

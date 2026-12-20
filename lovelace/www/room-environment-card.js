@@ -745,7 +745,7 @@ observer?.observe($("#trend"));
 route(false);refresh();
 const poll=setInterval(()=>{if(!document.hidden)refresh()},POLL);
 return {destroy(){
-  teardown.abort();writing?.abort();observer?.disconnect();clearInterval(poll);cancelRead();clearTrend();
+  teardown.abort();writing?.abort();observer?.disconnect();clearInterval(poll);cancelRead();clearTrend();visuals?.destroy();
   if(native)routeLocation.onChange=null;
 }};
 }
@@ -881,12 +881,17 @@ export function visualHass(hass, entity) {
 }
 
 export function createNativeVisuals(root,getHass) {
-  let barKey,statusKey,pendingStatusKey,attempt=0;
+  let barKey,statusKey,pendingStatusKey,attempt=0,observer=null,verifyTimer=null;
   const statusLabels=new Set(["运行中","待机","需核对","全屋已暂停"]);
   const statusHost=root.querySelector("#nativeStatus"),statusFallback=root.querySelector("#statusFlag");
   const barHost=root.querySelector("#nativeBars"),barFallback=root.querySelector("#bars");
-  const clearBars=()=>{attempt++;barKey=undefined;barHost.replaceChildren();barHost.hidden=true;barHost.classList.remove("nativePreparing");barFallback.classList.remove("sr-only")};
+  const clearBars=()=>{
+    attempt++;clearTimeout(verifyTimer);verifyTimer=null;observer?.disconnect();observer=null;
+    barKey=undefined;barHost.replaceChildren();barHost.hidden=true;
+    barHost.classList.remove("nativePreparing");barFallback.classList.remove("sr-only");
+  };
   return {
+    destroy(){clearBars();pendingStatusKey=statusKey=undefined;statusHost.replaceChildren();statusHost.hidden=true;},
     status(label,kind) {
       if(!statusLabels.has(label)||!customElements.get("button-card"))return;
       const key=label+":"+kind;if(key===statusKey||key===pendingStatusKey)return;
@@ -936,22 +941,35 @@ export function createNativeVisuals(root,getHass) {
       barKey=key;
       try{
         card.setConfig(config);card.hass=hass;barHost.classList.add("nativePreparing");barHost.replaceChildren(card,labels);barHost.hidden=false;
-        const verify=(remaining)=>{
+        let deadline=performance.now()+4000, monitoring=false, ready=false;
+        const verify=()=>{
+          clearTimeout(verifyTimer);verifyTimer=null;
           if(thisAttempt!==attempt||!card.isConnected)return;
-          const marks=[...(card.shadowRoot?.querySelectorAll(".apexcharts-bar-area")??[]),
+          const shadow=card.shadowRoot;
+          if(shadow&&!monitoring){
+            observer=new MutationObserver(verify);observer.observe(shadow,{childList:true,subtree:true});monitoring=true;
+          }
+          const marks=[...(shadow?.querySelectorAll(".apexcharts-bar-area")??[]),
             ...card.querySelectorAll(".apexcharts-bar-area")];
-          // Await real marks, not just the empty ApexCharts SVG. The accessible
-          // built-in chart stays visible whenever a plugin misses any known day.
-          const today=marks.find(mark=>mark.getAttribute("j")==="6");
-          if(marks.length>=expected&&(data[6][1]===null||today)){
-            // The upstream card may apply its per-series color after Apex's
-            // distributed palette. Style only the trusted slot 6 in this card.
-            if(today)today.style.setProperty("fill","#5B7B9A","important");
-            barFallback.classList.add("sr-only");barHost.classList.remove("nativePreparing");
-          }else if(remaining>0)setTimeout(()=>verify(remaining-1),50);
-          else clearBars();
+          const expectedSlot=marks.find(mark=>mark.getAttribute("j")==="6");
+          const exactCalendar=marks.filter(mark=>mark.isConnected&&mark.getAttribute("d")).length>=expected&&
+            (data[6][1]===null||expectedSlot);
+          if(exactCalendar){
+            if(shadow&&!shadow.querySelector("#roomEnvTodayTone")){
+              const tone=document.createElement("style");tone.id="roomEnvTodayTone";
+              tone.textContent='.apexcharts-bar-area[j="6"]{fill:#5B7B9A!important}';shadow.append(tone);
+            }
+            if(!ready){ready=true;barFallback.classList.add("sr-only");barHost.classList.remove("nativePreparing");}
+          }else{
+            // When upstream rebuilds its SVG, reinstate the readable built-in
+            // seven-day chart until the real marks are present again.
+            if(ready){ready=false;deadline=performance.now()+4000;}
+            barFallback.classList.remove("sr-only");barHost.classList.add("nativePreparing");
+            if(performance.now()<deadline)verifyTimer=setTimeout(verify,50);
+            else{clearBars();barKey=key;}
+          }
         };
-        verify(80);
+        verify();
       }catch{clearBars();}
     }
   };
