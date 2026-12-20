@@ -1,6 +1,6 @@
 "use strict";
 function mountRoomEnvironment({root=document, transport=fetch, routeLocation=location, routeHistory=history,
-  native=false, teardown=new AbortController()}={}){
+  native=false, visuals, teardown=new AbortController()}={}){
 const $=s=>root.querySelector(s), $$=s=>root.querySelectorAll(s);
 const focusNode=()=>root.activeElement;
 const listener=(target,event,fn,options={})=>target?.addEventListener(event,fn,{...options,signal:teardown.signal});
@@ -300,6 +300,8 @@ function statistics(){
     return bar;
   });
   $("#bars").replaceChildren(...bars);
+  const sampleKey=single?activeKey:activeKey||Object.keys(state.rooms)[0];
+  visuals?.bars(days,vals,state.rooms[sampleKey]?.temp);
 }
 function summary(keys,old){
   const counts={active:0,standby:0,paused:0,issue:0};
@@ -311,7 +313,9 @@ function summary(keys,old){
   }
   const warn=old||counts.issue;
   $("#statusFlag").textContent=state.paused?"全屋已暂停":warn?"需核对":counts.active?"运行中":"待机";
-  $("#statusFlag").className="pill "+(warn?"warn":state.paused?"neutral":"ok");
+  const kind=warn?"warn":state.paused?"neutral":"ok";
+  $("#statusFlag").className="pill "+kind;
+  visuals?.status($("#statusFlag").textContent,kind);
   const valid=keys.filter(k=>!old&&fresh(state.rows[k]?.time)&&Number.isFinite(state.rows[k].temp)&&Number.isFinite(state.rows[k].rh)).length;
   $("#statusRows").replaceChildren(pair("自动调控",counts.active+" 间"),pair("设备待机",counts.standby+" 间"),
     pair("已暂停",counts.paused+" 间"),pair("需核对或待采样",counts.issue+" 间"),

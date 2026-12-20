@@ -49,7 +49,7 @@
   </div>
   <div class="layout">
     <section class="panel statusPanel">
-      <div class="line"><h2>调控状态</h2><span id="statusFlag" class="pill"></span></div>
+      <div class="line"><h2>调控状态</h2><span id="statusFlag" class="pill"></span><div id="nativeStatus" hidden inert aria-hidden="true"></div></div>
       <div id="statusRows"></div>
       <small id="statusNote"></small>
     </section>
@@ -91,7 +91,7 @@
     <section class="panel energy" id="energy" tabindex="-1">
       <div class="line"><h2>节电模式时长</h2><span class="muted">近 7 日</span></div>
       <strong id="weekTotal">—</strong>
-      <div id="bars"></div>
+      <div id="bars"></div><div id="nativeBars" hidden aria-hidden="true"></div>
       <small id="weekInfo"></small>
       <small>按 HA 日期汇总各房间已确认时长，重叠时段分别累计。缺测不补算。</small>
     </section>

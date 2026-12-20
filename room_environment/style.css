@@ -511,3 +511,11 @@ button:enabled:hover,a:hover,.source:hover{color:#38536E;background:var(--soft)}
  .selectRoom>svg{grid-area:1/3/3/4;align-self:center;margin:0}
  .selectRoom .roomSummary{display:block;grid-area:2/1;font-size:.73rem;color:var(--sub)}
 }
+#energy,.statusPanel .line{position:relative}
+.nativePreparing{position:absolute;inset-inline:0;visibility:hidden;pointer-events:none}
+#nativeBars{min-width:0}
+#nativeBars{max-width:100%;overflow:clip}
+#nativeBars.nativePreparing{inset-inline:var(--pad)}
+.nativeBarLabels{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;text-align:center;color:var(--sub);font-size:.64rem}
+.nativeBarLabels>span{display:grid;gap:3px}
+.nativeBarLabels>span:last-child{color:var(--teal)}

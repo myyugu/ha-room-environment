@@ -33,6 +33,7 @@ main{padding-inline:20px;}
             f"const ROOM_HTML={json.dumps(html, ensure_ascii=False)};\n"
             + app.joinpath("ui.js").read_text().split('if(typeof document.getElementById',1)[0]
             + native.joinpath("ingress.mjs").read_text()
+            + native.joinpath("visuals.mjs").read_text()
             + native.joinpath("card.mjs").read_text())
 
 

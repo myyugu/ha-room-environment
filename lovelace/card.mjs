@@ -39,7 +39,7 @@ class RoomEnvironmentCard extends HTMLElement {
       set hash(v){const next=v.startsWith("#")?v:"#"+v;if(hash!==next){hash=next;this.onChange?.()}}
     };
     this.mounted=mountRoomEnvironment({
-      root:host,native:true,routeLocation,routeHistory:{replaceState(_a,_b,path){hash=path}},
+      root:host,native:true,visuals:createNativeVisuals(host,()=>this._hass),routeLocation,routeHistory:{replaceState(_a,_b,path){hash=path}},
       transport:createNativeIngress({
         addonSlug:this.slug,getHass:()=>this._hass,getOrigin:()=>location.origin,
         fetchImpl:window.fetch.bind(window),setCookie:cookie=>{document.cookie=cookie}
