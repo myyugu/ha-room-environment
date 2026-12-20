@@ -50,7 +50,7 @@ export function visualHass(hass, entity) {
 }
 
 export function createNativeVisuals(root,getHass) {
-  let barKey,statusKey,attempt=0;
+  let barKey,statusKey,pendingStatusKey,attempt=0;
   const statusLabels=new Set(["运行中","待机","需核对","全屋已暂停"]);
   const statusHost=root.querySelector("#nativeStatus"),statusFallback=root.querySelector("#statusFlag");
   const barHost=root.querySelector("#nativeBars"),barFallback=root.querySelector("#bars");
@@ -58,7 +58,8 @@ export function createNativeVisuals(root,getHass) {
   return {
     status(label,kind) {
       if(!statusLabels.has(label)||!customElements.get("button-card"))return;
-      const key=label+":"+kind;if(key===statusKey)return;
+      const key=label+":"+kind;if(key===statusKey||key===pendingStatusKey)return;
+      statusKey=undefined;pendingStatusKey=key;
       const c=document.createElement("button-card");
       const color=kind==="warn"?"#85513E":kind==="neutral"?"#666A71":"#4D6C89";
       try {
@@ -71,12 +72,17 @@ export function createNativeVisuals(root,getHass) {
         const h=getHass();
         c.hass={states:{},themes:{darkMode:false},locale:h?.locale??{language:"zh-Hans"},language:h?.language??"zh-Hans"};
         statusFallback.classList.remove("sr-only");statusHost.classList.add("nativePreparing");statusHost.replaceChildren(c);statusHost.hidden=false;
-        if(typeof c.updateComplete?.then==="function")c.updateComplete.then(()=>{
-          if(c.isConnected&&c.shadowRoot?.textContent?.includes(label)){
+        Promise.resolve(c.updateComplete).then(()=>{
+          if(!c.isConnected||statusHost.firstChild!==c||pendingStatusKey!==key)return;
+          pendingStatusKey=undefined;
+          if(c.shadowRoot?.textContent?.includes(label)){
             statusFallback.classList.add("sr-only");statusHost.classList.remove("nativePreparing");statusKey=key;
-          }
-        }).catch(()=>{});
-      }catch{statusFallback.classList.remove("sr-only");statusHost.hidden=true}
+          }else statusHost.hidden=true;
+        }).catch(()=>{
+          if(statusHost.firstChild!==c||pendingStatusKey!==key)return;
+          pendingStatusKey=undefined;statusHost.hidden=true;
+        });
+      }catch{pendingStatusKey=undefined;statusFallback.classList.remove("sr-only");statusHost.hidden=true}
     },
     bars(days,seconds,entity) {
       const h=getHass();

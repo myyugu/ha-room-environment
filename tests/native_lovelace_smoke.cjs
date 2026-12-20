@@ -71,7 +71,17 @@ async function main(){
       if(requested.includes("button-card.js")){
         await card.locator("#nativeStatus:not(.nativePreparing) button-card").waitFor({timeout:6500});
         assert.equal(await card.locator("#statusFlag.sr-only").count(),1);
-        console.log("PASS renders real upstream button-card",width);
+        const nextStatus=page.waitForResponse(r=>r.url().endsWith("/status"));
+        await card.locator("#refresh").click();await nextStatus;
+        await page.waitForFunction(()=>!document.querySelector("room-environment-card").shadowRoot
+          .querySelector("#refresh").hasAttribute("aria-busy"));
+        assert.equal(await card.locator("#statusFlag.sr-only").count(),1);
+        assert.equal(await card.locator("#nativeStatus:not(.nativePreparing) button-card").count(),1);
+        console.log("PASS real upstream button-card keeps a single status badge after refresh",width);
+      }
+      if(!requested.includes("button-card.js")){
+        assert.equal(await card.locator("#statusFlag.sr-only").count(),0);
+        assert.equal(await card.locator("#statusFlag:visible").count(),1);
       }
       if(requested.includes("apexcharts-card.js")){
         try {

@@ -314,7 +314,10 @@ function summary(keys,old){
   const warn=old||counts.issue;
   $("#statusFlag").textContent=state.paused?"全屋已暂停":warn?"需核对":counts.active?"运行中":"待机";
   const kind=warn?"warn":state.paused?"neutral":"ok";
-  $("#statusFlag").className="pill "+kind;
+  const flag=$("#statusFlag");
+  // Preserve accessibility-only presentation when a HACS badge replaces the
+  // fallback visually; updating status is not a reason to add a second badge.
+  for(const cls of ["ok","warn","neutral"])flag.classList.toggle(cls,cls===kind);
   visuals?.status($("#statusFlag").textContent,kind);
   const valid=keys.filter(k=>!old&&fresh(state.rows[k]?.time)&&Number.isFinite(state.rows[k].temp)&&Number.isFinite(state.rows[k].rh)).length;
   $("#statusRows").replaceChildren(pair("自动调控",counts.active+" 间"),pair("设备待机",counts.standby+" 间"),
