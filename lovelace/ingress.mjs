@@ -3,7 +3,7 @@
 const APP_SLUG = /^(?:[a-z0-9]{1,64}_)?room_environment$/;
 const INGRESS = /^\/api\/hassio_ingress\/[A-Za-z0-9_-]{8,128}\/?$/;
 const SESSION = /^[A-Za-z0-9_-]{8,256}$/;
-const READ = /^\.\/(?:status|history\/r(?:[1-9]|1[0-2]))$/;
+const READ = /^\.\/(?:status|areas|discover|history\/r(?:[1-9]|1[0-2]))$/;
 
 function waitWithSignal(value, signal) {
   if (signal?.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
@@ -58,7 +58,7 @@ export function createNativeIngress({getHass, addonSlug, getOrigin, fetchImpl, s
   }
   return async function nativeIngress(path, options={}) {
     const write = path === "./configure";
-    if (!(write ? options.method === "POST" && options.headers?.["X-Room-UI"] === "1" &&
+    if (!(write ? options.method === "POST" && options.headers?.["X-Room-UI"] === "2.0.0" &&
       options.headers["Content-Type"] === "application/json" && typeof options.body === "string" : READ.test(path) &&
       (options.method === undefined || options.method === "GET"))) throw Error("不支持的家庭环境请求");
     const h = current(),uid=h.user.id,ws=h.connection;

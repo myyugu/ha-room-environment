@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>家庭环境控制</title><link rel="stylesheet" href="style.css"><script src="ui.js" defer></script></head>
+<title>家庭环境控制</title><link rel="stylesheet" href="style.css"><script src="i18n.js" defer></script><script src="ui.js" defer></script></head>
 <body id="room-environment-app">
 <aside>
   <div class="brand"><span data-icon="home"></span>家庭环境</div>
@@ -10,11 +10,11 @@
     <a href="#trends" data-icon="trend" aria-label="趋势">趋势</a>
     <a href="#more" data-icon="more" aria-label="更多">更多</a>
   </nav>
-  <div class="brandFoot"><span data-icon="ha">Home Assistant</span><small>家庭环境控制 · 1.3.0</small></div>
+  <div class="brandFoot"><span data-icon="ha">Home Assistant</span><small>家庭环境控制 · 2.0.0</small></div>
 </aside>
 <main id="overview" data-page="overview">
 <header>
-  <div><h1 id="title" tabindex="-1">全屋环境</h1><div class="subhead"><span id="date"></span><span id="stamp" title="浏览器当地时间">等待首次采样</span></div></div>
+  <div><h1 id="title" tabindex="-1">全屋环境</h1><div class="subhead"><b id="channel">正式版</b><span id="date"></span><span id="stamp" title="HA 当地时间">等待首次采样</span></div></div>
   <div class="tools">
     <span class="connection" id="connection" role="status">正在连接</span>
     <button id="refresh" hidden class="icon" data-icon="refresh" aria-label="重新读取状态" title="重新读取状态"></button>
@@ -24,19 +24,29 @@
 <div class="notice" id="writeError" role="alert" hidden></div>
 <div class="notice" id="inflight" role="status" hidden></div>
 <div id="first" class="panel"><h2 id="firstTitle">正在读取房间状态</h2><p id="firstInfo">等待应用返回首次数据…</p><button id="retry" hidden data-icon="refresh">重新连接</button></div>
-<section id="empty" class="panel" hidden><h2>从一个房间开始</h2><p>选择已经接入 HA 的空调和独立温湿度计。启用后直接按 PI 控制，空调关机时不主动开机。</p>
-<p>请先暂停其他平台对该房间的自动调温。湿度参考仅用于监测。</p><button id="begin" class="primary">绑定第一个房间</button></section>
+<section id="discovery" class="panel" hidden>
+  <div class="line"><h2>从 HA 导入房间</h2><button type="button" id="rescan" data-icon="refresh">重新扫描</button></div>
+  <p>按 HA 区域匹配设备。仅导入勾选的房间，先观察，不控制空调。</p>
+  <small>温度计放在实际活动高度：坐姿约 0.6–0.8 米、站姿约 1.0–1.2 米、床边约 0.5–0.8 米。避开空调直吹、阳光、窗边和热源。多只温度计先在同一地点对比；移动同一温度计后也请暂停控制、重新观察与校准。</small>
+  <div class="line"><div id="scanStatus" role="status"></div>
+  <div id="scanLimit" class="notice" role="status" hidden></div>
+  <button type="button" class="primary" id="importRooms" hidden disabled>一键导入</button></div>
+  <div id="matches"></div>
+</section>
+<section id="empty" class="panel" hidden><div class="line"><h2>手动绑定</h2><button class="language" type="button">English</button></div>
+<p id="precheck"></p><button id="begin">手动添加房间</button></section>
 <section id="more" hidden>
+  <div class="panel"><div class="line"><h2>偏好设置</h2><button class="language" type="button">English</button></div><p>显示单位跟随 HA。历史导出和 PI 参数使用摄氏度。</p><button id="report" type="button">导出脱敏诊断</button><details><summary>最近的设置变更</summary><div id="changes"></div></details></div>
   <div class="panel"><h2>全屋控制</h2>
-    <div class="switchLine"><div><h3 id="globalState"></h3><p>暂停不会关闭空调，并保留各房间启用设置。已发出的指令仍可能生效，恢复后只调控已启用的房间。</p></div>
+    <div class="switchLine"><div><h3 id="globalState"></h3><b>此按钮只控制正式版。恢复前请确认测试版已暂停。</b><p>从旧版原位升级后，全屋自动暂停，每房进入观察；请检查设备绑定与温控建议，再恢复全屋并逐房启用。正式版不自动开关机。暂停不会主动关闭空调。已发出的指令仍可能生效；恢复后只调控已启用且通过观察复核的房间。</p></div>
       <button id="pause" disabled><span data-icon="pause"></span><span id="pauseText">全部暂停</span></button>
     </div>
   </div>
   <div class="panel"><h2>运行信息</h2><div id="serviceInfo"></div></div>
-  <div class="panel help"><div class="line"><h2>房间管理</h2><button id="add" data-icon="plus" disabled>添加房间</button></div><h3>控制说明</h3>
-    <h3>温度与湿度</h3><p>以独立温度计为准。生效目标包含节电调整，空调回报设温是设备当前报告的设定值。湿度仅监测，并在制冷时参与体感补偿。</p>
+  <div class="panel help"><div class="line"><h2>房间管理</h2><button id="add" data-icon="plus" disabled>添加房间</button></div><button id="showScan" hidden>从 HA 导入房间</button><h3>控制说明</h3>
+    <h3>温度与湿度</h3><p>以独立温度计为准。生效目标包含节电调整，空调回报设温是设备当前报告的设定值。湿度仅监测。开启体感补偿后可用湿度参与 PI，缺失时按温度调节。</p>
     <h3>手动操作</h3><p>使用遥控器前先暂停对应房间。只想自行调风时，在房间设置中关闭智能调风。</p>
-    <h3>节电时长</h3><p>按 HA 本地日期记录已确认区间，跨日拆分。不同房间同时节电会分别计时，不能据此推算用电量。</p>
+    <h3>节电时长</h3><p>按 HA 本地日期记录已核验策略时长，跨日拆分，各房间分别计时。升级前后统计口径不同，不能据此推算用电量。</p>
   </div>
 </section>
 <div id="dashboard" hidden>
@@ -45,7 +55,7 @@
     <article><span data-icon="temp">平均室温</span><strong id="tempAvg">—</strong><small id="tempCount"></small></article>
     <article><span data-icon="drop">平均湿度</span><strong id="rhAvg">—</strong><small id="rhCount"></small></article>
     <article><span data-icon="rooms">已启用房间</span><strong id="counts">—</strong><small id="running"></small></article>
-    <article><span data-icon="leaf">今日节电时长</span><strong id="todayEco">—</strong><small>各房间时长相加</small></article>
+    <article><span data-icon="leaf">今日节电策略时长</span><strong id="todayEco">—</strong><small>各房间时长相加</small></article>
   </div>
   <div class="layout">
     <section class="panel statusPanel">
@@ -64,7 +74,7 @@
       <div class="legend"><span id="legend">实测室温</span><span id="goalLegend">生效目标</span><small>近 24 小时</small></div>
       <div class="plot"><canvas id="trend" role="img" tabindex="0" aria-label="近 24 小时趋势，左右方向键逐条查看"></canvas>
       <div id="graphMessage" hidden></div><button id="retryHistory" hidden>重新读取</button></div>
-      <div class="chartFoot"><small id="chartTime" aria-live="polite">浏览器当地时间</small><small id="lastPoint"></small></div>
+      <div class="chartFoot"><small id="chartTime" aria-live="polite">HA 当地时间</small><small id="lastPoint"></small></div>
     </section>
     <section class="panel control" id="control">
       <div id="switchCard" role="region" aria-roledescription="轮播" aria-label="房间切换">
@@ -77,6 +87,16 @@
         <div class="line roomStatus"><span id="roomFlag" class="pill"></span><span id="sampleAt" class="muted"></span></div>
       </div>
       <div class="controlActions"><button id="settings" data-icon="gear">房间设置</button><button id="toggle" class="primary" aria-describedby="pauseNote"></button></div>
+      <div id="trial" hidden><p id="advice"></p><p>启用前请先暂停测试版对同一空调的控制，等在途指令完成。</p><button class="primary roomAction" id="activate">启用自动控制</button></div>
+      <details id="temporary"><summary>临时调整</summary>
+        <p id="temporaryInfo" class="muted"></p>
+        <div class="fields"><label>持续时间<select id="until"><option value="30">30 分钟</option><option value="120">2 小时</option><option value="next">到下一计划</option><option value="clock">到指定时间（HA）</option><option value="manual">自定义分钟</option></select></label>
+        <label id="absoluteTime" hidden>结束时间（HA）<input id="clockTime" type="time" value="07:00"></label>
+        <label id="manualTime" hidden>分钟<input id="mins" type="number" min="1" max="1440" value="60"></label>
+        <label>临时目标 <span class="degrees"></span><input id="manualTarget" type="number" step="any"></label></div>
+        <div class="line"><button id="hold" class="roomAction">定时暂停</button><button id="override" class="roomAction">应用临时目标</button>
+        <button id="clearOverride" class="roomAction">取消临时目标</button></div>
+      </details>
       <small id="pauseNote">暂停不会关闭空调，已发出的指令仍可能生效。</small>
     </section>
     <section class="panel detailPanel">
@@ -89,11 +109,11 @@
       <div id="cards"></div>
     </section>
     <section class="panel energy" id="energy" tabindex="-1">
-      <div class="line"><h2>节电模式时长</h2><span class="muted">近 7 日</span></div>
+      <div class="line"><h2>节电策略时长</h2><span class="muted">近 7 日</span></div>
       <strong id="weekTotal">—</strong>
       <div id="bars"></div><div id="nativeBars" hidden aria-hidden="true"></div>
       <small id="weekInfo"></small>
-      <small>按 HA 日期汇总各房间已确认时长，重叠时段分别累计。缺测不补算。</small>
+      <small>按 HA 日期汇总已核验策略时长，缺测不补算。不是实测省电量。</small>
     </section>
     <section class="panel" id="logs">
       <div class="line"><h2 id="logTitle">最近决策</h2><button id="download" data-icon="export">导出日志</button></div>
@@ -104,42 +124,71 @@
     </section>
   </div>
 </div>
-<footer>调温每 2 分钟 · 调风每分钟 · 日志保留 14 天</footer>
+<footer>按房间周期调温 · 每分钟检查风速 · 日志保留 14 天</footer>
 </main>
 <dialog id="edit" aria-labelledby="heading"><form id="form">
 <div class="line"><h2 id="heading">添加房间</h2><button type="button" class="close" aria-label="关闭">×</button></div>
-<div class="fields">
+<p id="guide" class="helper"></p>
+<div class="fields" id="binding">
 <label>房间名称<input name="name" maxlength="20" required placeholder="输入名称"></label>
 <label>空调<select name="ac" required></select></label>
-<label>独立温度计（°C）<select name="temp" required></select></label>
-<label>湿度计（制冷必选）<select name="rh"></select></label>
-<label>制热室温目标 °C<span class="stepper"><button type="button" data-step-field="heat" data-dir="-1" aria-label="降低制热目标">−</button><input name="heat" type="number" min="16" max="28" step=".1" required><button type="button" data-step-field="heat" data-dir="1" aria-label="提高制热目标">+</button></span></label>
-<label>制冷体感目标 °C<span class="stepper"><button type="button" data-step-field="cool" data-dir="-1" aria-label="降低制冷目标">−</button><input name="cool" type="number" min="16" max="30" step=".1" required><button type="button" data-step-field="cool" data-dir="1" aria-label="提高制冷目标">+</button></span></label>
+<div id="capability" aria-live="polite" class="helper"></div>
+<label>独立温度计<select name="temp" required></select></label>
+<small>温度计放在实际活动高度：坐姿约 0.6–0.8 米、站姿约 1.0–1.2 米、床边约 0.5–0.8 米。避开空调直吹、阳光、窗边和热源。多只温度计先在同一地点对比；移动同一温度计后也请暂停控制、重新观察与校准。</small>
+</div><section id="preferences"><div class="fields">
+<label>湿度计（可选）<select name="rh"></select></label>
+<label>室外温度计（可选）<select name="outdoor"></select></label>
+<small>室外温差较大时缩小无人节电温差，优先恢复舒适。</small>
+<label>制热室温目标 <span class="degrees"></span><span class="stepper"><button type="button" data-step-field="heat" data-dir="-1" aria-label="降低制热目标">−</button><input name="heat" type="number" min="16" max="28" step=".1" required><button type="button" data-step-field="heat" data-dir="1" aria-label="提高制热目标">+</button></span></label>
+<label>制冷目标 <span class="degrees"></span><span class="stepper"><button type="button" data-step-field="cool" data-dir="-1" aria-label="降低制冷目标">−</button><input name="cool" type="number" min="16" max="30" step=".1" required><button type="button" data-step-field="cool" data-dir="1" aria-label="提高制冷目标">+</button></span></label>
+<label>控制方式<select name="basis"><option value="internal">机内偏差校准 PI</option><option value="target">目标温度基准 PI</option><option value="direct">直接目标控制</option></select></label>
 <label>湿度参考 %<input name="humidity" type="number" min="30" max="80" required></label>
 </div>
+<label class="check"><input type="checkbox" name="comfort">制冷时使用湿度体感补偿</label>
+<label class="check"><input type="checkbox" name="native_step">按设备实际步长调温</label>
+<label>门窗保护（开启或未知时暂停）<select name="opening"></select></label>
 <fieldset><legend>人在传感器 · 可多选</legend>
-<div id="sources"></div>
+<label class="check"><input type="checkbox" id="includeManual">显示未分类的二元传感器（仅选择有人时为 on 的信号）</label><div id="sources"></div>
 <small id="selected"></small>
 <label class="check"><input type="checkbox" name="night_guard">夜间保持舒适温度（卧室建议开启）</label>
 <small>任一传感器检测到活动就恢复舒适目标。静坐或睡眠可能没有移动信号。夜间时段与下方风速设置共用。</small>
 </fieldset>
 <div class="line"><label for="eco">节电系数</label><b id="strength"></b></div>
 <input type="range" id="eco" name="eco" min="0" max="100" step="5"><small id="saving"></small>
-<details><summary>PI 参数与智能风速</summary>
-<nav id="presets"><button type="button" data-p="1" data-i="0.5">1.0 / 0.5</button><button type="button" data-p="1" data-i="0.3">1.0 / 0.3</button><button type="button" data-p="1.4" data-i="0.3">1.4 / 0.3</button></nav>
+<div class="fields"><label>节电策略<select name="eco_policy"><option value="slider">智能节电</option><option value="deep">深度节电</option><option value="custom">自定义节电</option></select></label>
+<label id="waitLabel">无人等待（分钟）<input name="away_minutes" type="number" min="1" max="720" required></label>
+<label id="deltaLabel">目标放宽（°C）<input name="setback" type="number" min="0" max="6" step=".1" required></label></div>
+<details id="advanced"><summary>PI 参数与智能风速</summary>
+<nav id="presets"><button type="button" data-p="1" data-i="0.2">均衡</button><button type="button" data-p="1" data-i="0.1">温和</button><button type="button" data-p="1.4" data-i="0.3">精准</button></nav>
 <div class="fields">
 <label>比例增益 Kp<input name="kp" type="number" min="0" max="3" step=".05" required></label>
 <label>积分增益 Ki<input name="ki" type="number" min="0" max="1" step=".05" required></label></div>
+<div class="fields">
+<label>调温周期（秒）<input name="period" type="number" min="60" max="600" step="60" required></label>
+<label>最小调温间隔（秒）<input name="min_interval" type="number" min="0" max="1800" required></label>
+<label>积分限幅 ±<input name="limit" type="number" min="0" max="10" step=".1" required></label>
+<label>最大偏移（°C，0 不限）<input name="max_offset" type="number" min="0" max="30" step=".1" required></label>
+<label>最低设温 <span class="degrees"></span><input name="lower" type="number" required></label>
+<label>最高设温 <span class="degrees"></span><input name="upper" type="number" required></label></div>
 <label class="check"><input type="checkbox" name="fan">制热时自动调风</label>
-<div id="fanFields" hidden><div class="fields">
+<label class="check"><input type="checkbox" name="cool_fan">制冷时自动调风</label>
+<div id="fanFields" hidden>
+<label class="check"><input type="checkbox" name="night_low">夜间仅低风</label>
+<label>最小换档间隔（分钟）<input name="fan_delay" type="number" min="2" max="60" required></label>
+<label class="check"><input type="checkbox" name="custom_fan">手动映射设备风档（请核对顺序）</label><div class="fields">
 <label>最小固定风<select name="low"></select></label><label>中风<select name="medium"></select></label>
 <label>高风<select name="high"></select></label></div>
-<small>核对设备实际风档。夜间最高中风，非制热模式不调风。</small></div>
+<small>请指定三个不同的固定风档，夜间最高中风。</small></div>
 <div class="fields"><label>夜间开始<input type="time" name="night" required></label>
 <label>夜间结束<input type="time" name="morning" required></label></div></details>
-<label class="check"><input type="checkbox" name="enabled">保存后启用控制</label>
-<p id="note"></p>
+<details id="schedule"><summary>每周温度计划</summary>
+<p class="muted">按 HA 当地时间执行，持续至下一时段，未添加时使用全天目标。计划中的系数替代全天节电系数。</p>
+<div class="line"><select id="copyFrom" aria-label="计划来源"></select><button type="button" id="copyPlan">复制计划</button></div>
+<div id="slots"></div><button type="button" id="addSlot">添加时段</button></details>
+<label class="check"><input type="checkbox" name="enabled">保存后运行本房间</label>
+<label class="check"><input type="checkbox" name="observe">仅观察，不发送指令</label>
+<p id="note"></p></section>
 <dialog id="confirmRemove"><div class="confirmPanel"><h2>删除房间？</h2><p>将删除房间配置与应用内日志，已发出的空调设定会保留。</p><div class="line"><button type="button" id="keepRoom">保留房间</button><button type="button" id="confirmDelete" class="danger">确认删除</button></div></div></dialog>
-<div class="saveActions"><p id="error" role="alert" hidden></p><div class="line"><button type="button" id="remove" class="danger">删除房间</button><button class="primary" id="save">保存并控制</button></div></div>
+<div class="saveActions"><p id="error" role="alert" hidden></p><div class="line"><button type="button" id="remove" class="danger">删除房间</button><button type="button" id="backSetup">上一步</button><button type="button" id="nextSetup" class="primary">下一步</button><button class="primary" id="save">保存并控制</button></div></div>
 </form></dialog>
 </body></html>

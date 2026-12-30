@@ -27,6 +27,8 @@ def stamp(text):
 
 
 def measurement(a,unit):
+    if unit=="°C" and a.get("unit_of_measurement")=="°F":
+        return a.get("device_class") in (None,"temperature")
     if a.get("unit_of_measurement")!=unit:
         return False
     if unit=="°C":
@@ -34,11 +36,53 @@ def measurement(a,unit):
     return unit=="%" and a.get("device_class")=="humidity"
 
 
-def batch(call,rooms,states,clock):
-    """Overlay only the bound measurement channels. Missing proof never becomes a new report."""
-    ids=sorted({c[k] for c in rooms.values() for k in ("temp","rh") if c[k]})
+CLIMATE_TEMPLATE="""{% set ns=namespace(rows=[]) %}
+{% for id in ids %}{% set s=states[id] %}
+{% if s is not none %}
+{% set ns.rows=ns.rows+[dict(id=id,mode=s.state,fan=s.attributes.get('fan_mode'),target=s.attributes.get('temperature'),action=s.attributes.get('hvac_action'),context=s.context.id,reported=s.last_reported.isoformat(),updated=s.last_updated.isoformat())] %}
+{% endif %}{% endfor %}{{ dict(at=now().isoformat(),rows=ns.rows)|to_json }}"""
+
+def climate_batch(call,ids,states,clock):
+    """Corroborate HA REST via state-machine template, never claim device-origin ACK."""
     if not ids:
         return states
+    result=states.copy()
+    try:
+        data=call("template",{"template":CLIMATE_TEMPLATE,"variables":{"ids":sorted(ids)}})
+        at=stamp(data["at"])
+        if at is None or abs(clock()-at)>10:
+            raise ValueError("clock")
+        rows={r["id"]:r for r in data["rows"]}
+        if len(rows)!=len(data["rows"]) or set(rows)-set(ids):
+            raise ValueError("entity list")
+    except Exception:
+        rows={}
+    for eid in ids:
+        rest=states.get(eid,{})
+        raw=rows.get(eid)
+        a=rest.get("attributes",{})
+        ctx=rest.get("context")
+        proof=None
+        if isinstance(raw,dict) and isinstance(ctx,dict):
+            reported,updated=stamp(raw.get("reported")),stamp(raw.get("updated"))
+            previous=stamp(rest.get("last_reported"))
+            if (reported is not None and updated is not None and updated<=reported
+                    and (previous is None or reported>=previous) and -10<=clock()-reported<=MAX_AGE
+                    and isinstance(raw.get("context"),str) and raw["context"]
+                    and raw["context"]==ctx.get("id") and rest.get("state")==raw.get("mode")
+                    and a.get("fan_mode")==raw.get("fan") and a.get("temperature")==raw.get("target")
+                    and a.get("hvac_action")==raw.get("action")):
+                proof=dict(reported=reported,context=raw["context"],mode=raw["mode"],
+                           fan=raw["fan"],target=raw["target"],action=raw["action"])
+        result[eid]=dict(rest,ac_diagnostic=proof)
+    return result
+
+def batch(call,rooms,states,clock):
+    """Overlay only the bound measurement channels. Missing proof never becomes a new report."""
+    ids=sorted({c[k] for c in rooms.values() for k in ("temp","rh","outdoor") if c.get(k)})
+    climate_ids={c["ac"] for c in rooms.values() if c.get("ac")}
+    if not ids:
+        return climate_batch(call,climate_ids,states,clock)
     try:
         data=call("template",{"template":TEMPLATE,"variables":{"ids":ids}})
         at=stamp(data["at"])
@@ -79,7 +123,7 @@ def batch(call,rooms,states,clock):
                     issue="报告时间倒退"
         d["issue"]=issue
         result[eid]=dict(rest,last_reported=raw.get("reported"),diagnostic=d)
-    return result
+    return climate_batch(call,climate_ids,result,clock)
 
 
 def read(states,eid,now,unit,lo,hi):
@@ -108,6 +152,8 @@ def read(states,eid,now,unit,lo,hi):
         else:
             try:
                 value=float(s["state"])
+                if d["unit"]=="°F":
+                    value=round((value-32)/1.8,6)
                 if not isfinite(value) or not lo<=value<=hi:
                     raise ValueError
                 return value,dict(d,issue=None)
@@ -117,7 +163,7 @@ def read(states,eid,now,unit,lo,hi):
 
 
 def usable_at(row,now):
-    required=["temp","rh"] if row["mode"]=="cool" else ["temp"]
+    required=["temp","rh"] if row.get("requires_rh",row["mode"]=="cool") else ["temp"]
     for key in required:
         d=row["sensors"][key]
         t=stamp(d.get("reported"))

@@ -10,21 +10,16 @@
 https://github.com/myyugu/ha-room-environment
 ```
 
-1. 在 Room Environment 分组找到「家庭环境控制」，安装并启动。支持 amd64 与 aarch64。
-2. 打开 Web 界面，点击「添加房间」。选择 HA 内的空调和独立温湿度计。先暂停其他会写入该空调的自动化。
-3. **默认勾选启用，点击「保存并控制」即开始下发。** 空调需处于制热或制冷模式。若要先配置多个房间，可先「全部暂停」，配置完成后「恢复全屋」。应用不主动开关机。
-4. 按需要打开侧边栏入口及开机启动。配置与暂停状态会保留，启动时自动接管已启用且未暂停的房间。
+## 2.0.0 正式版
 
-[设置与控制细节](room_environment/DOCS.md) · [更新记录](room_environment/CHANGELOG.md)
+1. 在 HAOS 设置 → 应用 → 安装应用中选择 Room Environment 分组的「家庭环境控制」，核对版本 2.0.0，安装并启动，打开 Web 界面。支持 amd64 与 aarch64。选择每房空调与独立温度计，或先从 HA 区域批量导入并逐房核对。湿度计可选。先暂停其他控制同一设备的自动化，包括 Beta。
+2. 新房间默认观察，核对 HA 实际回报、设备身份冲突、温度建议和固定风档后手动启用。
+3. 正式版只允许下发设温和固定风档，**永不自动开启、关闭或切换空调运行模式**。自动启停不属于此正式版功能。
+4. 原位升级保留现有 slug、sqlite 数据库路径、配置、绑定和历史；旧版首次升级自动全屋暂停且各房进入观察。请先创建完整备份，升级后手动恢复全屋，再逐房确认启用。不得使用旧版本直接读取升级后数据库；回退时恢复升级前完整备份。
 
-## 从 1.0 或 1.1 系列原位升级到 1.2.0
+本版本仅有离线合成数据的测试证据，不保证每个实际 HA 集成、设备及系统均兼容，不承诺节电比例。实际 HAOS 安装和机型逐项验证尚未完成。
 
-1. 在 HA 创建包含该应用及数据的备份，确认备份可用。保留原仓库和已安装应用，无需卸载、重新绑定或安装本地副本。升级前确认没有其他自动化同时控制相同空调。
-2. 在「设置 → 应用」检查更新，打开已安装的「家庭环境控制」，核对版本 1.2.0 并更新。沿用原绑定、目标、启用和暂停状态，保留原有保留期内的日志。新表自动创建，节电时长从升级后开始计。重启会重置临时 PI 积分。
-3. 刷新控制台，确认版本、房间、目标和温湿度诊断。已启用且未暂停的房间启动后自动控制。**本版取消根据设温或风档变化猜测手动操作**。使用遥控器前请先暂停相应房间，仅需自行调风时可关闭该房间自动调风。
-4. 如需回退，先暂停并停止应用，核对已发指令和设备状态，再从升级前备份恢复应用和数据。确认旧版本、房间和暂停状态。备份之后的新日志和时长不会随旧备份恢复，应提前导出所需数据。
-
-从 1.1.0 起，应用 Dockerfile 从 scratch 构建，最小运行包随 Git 下载，不需要拉取 Python 基础镜像或在线安装依赖。从 1.1.2 起使用普通 tar，避免依赖构建环境中的 xz。三个运行包在仓库检出后共约 37 MB，Git 传输时可压缩。开发用电脑无需开机。HAOS 仍需要能访问此 GitHub 仓库。Supervisor 自己的 Docker 构建工具独立管理，若对应版本不在 HAOS 缓存内，Supervisor 仍可能需要从 Docker Hub 拉取工具。应用无法修改此过程。运行过程中应用仅访问内部 HA API。
+[设置和使用说明](room_environment/DOCS.md) · [更新记录](room_environment/CHANGELOG.md) · [可选 Lovelace](lovelace/README.md)
 
 ## 隔离与权限
 
@@ -41,9 +36,13 @@ https://github.com/myyugu/ha-room-environment
 ```text
 python -m unittest discover -s tests
 node --check room_environment/ui.js
-node --test tests/test_ui.js
-python tools/check_upgrade.py
+node --test tests/test_native_ingress.mjs tests/test_native_visuals.mjs
+python tools/build_lovelace.py --check
 docker build -t room-environment:local room_environment
 ```
 
-在隔离测试环境中验证 HA 代理接口。控制器测试只使用虚构设备。升级回退检查需要本地有 v1.0.0、v1.1.0、v1.1.1 和 v1.1.2 的 Git 标签。运行时要求 Python 3.13 及系统时区数据库，开发机可用 Python 3.12+ 测试。
+在隔离测试环境中验证 HA 代理接口。控制器测试只使用虚构设备。旧版历史回归以原固定1.3.0提交为准；不要在升级后的数据库上直接降级。运行时要求 Python 3.13 及系统时区数据库，开发机可用 Python 3.12+ 测试。
+
+## 离线测试
+
+运行 `python -m unittest discover -s tests -q` 和 `python tools/build_lovelace.py --check`。可使用 Playwright 和 Chromium 运行 `python tools/check_stable_browser.py browser-evidence`（需可用 Chromium，设置 CHROMIUM_PATH）。旧 1.3.0 契约测试作为历史基线留存，不等同新版验收。

@@ -1,5 +1,6 @@
 """Per-room confirmed mode intervals. No integration across process boundaries."""
 from datetime import datetime, time, timedelta
+from math import isfinite
 
 MAX_GAP=90
 
@@ -16,16 +17,16 @@ def split_days(start,end,zone):
 
 
 def eligible(row):
-    return (row.get("status")=="active" and row.get("regulating")
-            and row.get("eco") and row.get("base")!=row.get("target")
+    return (not row.get("observe") and row.get("status")=="active" and row.get("regulating")
+            and row.get("eco") and row.get("eco_effective") is True and row.get("base")!=row.get("target")
             and row.get("presence")=="off" and not row.get("protected")
             and row.get("mode") in ("heat","cool")
             and row.get("hvac_action","unsupported") in (
-                "unsupported","heating" if row["mode"]=="heat" else "cooling")
-            and not row.get("humidity_warning") and not row.get("delivery_issue")
+                "unsupported","idle","heating" if row["mode"]=="heat" else "cooling")
+            and not row.get("delivery_issue")
             and not row.get("temperature_pending") and not row.get("frozen")
             and row.get("setting") is not None and row.get("temp") is not None
-            and (row.get("mode")!="cool" or row.get("rh") is not None))
+            and (not row.get("requires_rh",row.get("mode")=="cool") or row.get("rh") is not None))
 
 
 class Ledger:
@@ -51,13 +52,18 @@ class Ledger:
         old=self.anchor.pop(key,None)
         now=row["time"]
         row.update(eco_counted_s=0,eco_verified=False)
-        if not eligible(row):
+        report=row.get("temperature_reported")
+        if (not eligible(row) or type(report) not in (int,float) or not isfinite(report)
+                or not -10<=now-report<=MAX_GAP):
+            return
+        # Do not integrate a repeated cache timestamp even if PI agrees.
+        if old and report<=old[2]:
             return
         signature=(str(zone),row["mode"],row["target"],row["base"],row["setting"])
-        compatible=old and old[1]==signature and 0<now-old[0]<=MAX_GAP
-        ack=row.get("feedback",{}).get("temperature",{})
+        compatible=old and old[1]==signature and 0<now-old[0]<=MAX_GAP and 0<report-old[2]<=MAX_GAP
+        ack=row.get("temperature_guard",{}).get("last") or {}
         verified=(row.get("proposal")==row["setting"] or (
-            ack.get("phase") in ("confirmed","recovered") and ack.get("expected")==row["setting"]
+            ack.get("phase")=="ha_observed_not_device_confirmed" and ack.get("expected")==row["setting"]
             and ack.get("eco_target")==row["target"] and ack.get("eco_base")==row["base"]))
         if not compatible and not verified:
             return
@@ -71,7 +77,7 @@ class Ledger:
                     (key,day,seconds))
                 row["eco_counted_s"]+=seconds
         self.db.execute("INSERT OR REPLACE INTO eco_watermark VALUES(?,?)",(key,now))
-        self.anchor[key]=(now,signature)
+        self.anchor[key]=(now,signature,report)
         row["eco_verified"]=True
 
     def recent(self,key,today):

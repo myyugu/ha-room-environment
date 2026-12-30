@@ -7,6 +7,10 @@ def kind(s):
     eid=s.get("entity_id","")
     domain=eid.partition(".")[0]
     dc=s.get("attributes",{}).get("device_class")
+    if domain=="person":
+        return "person"
+    if domain=="binary_sensor" and dc is None:
+        return "manual"
     if domain=="binary_sensor" and dc in ("occupancy","presence","motion"):
         return "binary"
     if domain=="event" and dc=="motion":
@@ -72,7 +76,13 @@ def fuse(ids,states,now,pairs):
         typ=kind(s)
         value=s.get("state")
         t=None
-        if typ=="binary":
+        if typ=="person":
+            if value=="home":
+                active=True
+                continue
+            if value=="not_home":
+                t=stamp(s.get("last_changed"),now)
+        elif typ in ("binary","manual"):
             if value=="on":
                 active=True
                 continue

@@ -30,9 +30,8 @@
 
 默认使用日期和房间时长从原 App 获取。温湿度平均受数据新鲜度限定。历史读数、目标温度与空调回报设温始终区分；节电时长不是耗电量。
 
-## 可复现测试基线
+## 可复现测试
 
-- 在隔离 Chromium 中加载了 GitHub 发布的 [button-card v7.1.1](https://github.com/custom-cards/button-card/releases/tag/v7.1.1) 和 [apexcharts-card v3.2.0](https://github.com/RomRider/apexcharts-card/releases/tag/v3.2.0) 原始资源，并核对发布页面 API 给出的 SHA-256。无需把第三方 JS 复制进本仓库。
-- 在 1440/393/320px 分别验证三个不同时区：图保留 HA 的七个日历日期，不按浏览器重新分日；当日蓝色、往日暖灰，缺测与已记录零分开显示。
-- 复测命令： `node --test tests/test_native_visuals.mjs tests/test_native_ingress.mjs tests/test_ui.js`。将两个已验证插件的 JS 资源放在同一个临时目录，运行 `HACS_ASSETS=/path/to/test-assets node tests/native_lovelace_smoke.cjs /path/to/result`。省略 `HACS_ASSETS` 则测试插件缺失时的可用路径。该复测不是实际 HA 安装，也不设置真实设备。
-- 样式与两种统计控件已在测试外壳验证；kiosk-mode、card-mod、layout-card 的组合、Supervisor 实际签发的会话、iPhone Companion/Safari 仍需在隔离 HAOS 验收。
+- 当前 2.0.0 固定版本：`node --test tests/test_native_visuals.mjs tests/test_native_ingress.mjs`，`python tools/build_lovelace.py --check`。验证生成后的实际原生卡片使用新版配置请求头、范围限制、同源会话、GET续期和POST不重放。
+- 主应用界面在隔离 Chromium 的桌面及手机中英文场景验证。`python tools/check_stable_browser.py browser-evidence`（需配置可用 Chromium），使用虚构设备，不连接实际 HA。
+- 1.3.0 的 HACS 插件与屏幕尺寸历史验证保留在提交 `540323e140f0ac67ab50c59c82732706cc616ce3`；不能代替本版本的真实 HAOS、HACS 组合、Safari 或 Companion 验收。若可选面板异常，优先使用 App 原生管理员入口。
