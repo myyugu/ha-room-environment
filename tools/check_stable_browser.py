@@ -10,7 +10,7 @@ import profiles
 m=Manager(":memory:",lambda *_: (_ for _ in ()).throw(RuntimeError("no HA")))
 m.zone=timezone.utc;m.last=int(time.time());m.error=""
 m.conf.update(paused=True,rooms={"r1":{**DEFAULT,**profiles.NEW,"name":"示例书房","ac":"climate.fake","temp":"sensor.fake"}})
-m.rows={"r1":dict(time=m.last,mode="heat",temp=21.2,target=20,setting=17,observe=True,status="paused",unit="°C",regulating=False)}
+m.rows={"r1":dict(time=m.last,mode="heat",temp=21.2,target=20,setting=17,observe=True,status="paused",unit="°C",regulating=False,fan_target="low",fan="auto",fan_guard={"phase":"mismatch"},fan_feedback_issue=True,fan_reason="风档反馈不一致 · 等待120秒重发")}
 st=m.public();m.db.close()
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -33,6 +33,9 @@ with sync_playwright() as pw:
         p.route("**/*",route)
         p.goto(url);p.locator("#roomTitle").get_by_text("示例书房").wait_for()
         assert p.locator("#equipment").get_by_text("热惯性待机",exact=True).count()==0
+        for label,expected in ([("Target fan level","low"),("Reported fan level","auto"),("Fan feedback","Fan feedback mismatch")] if lang=="en" else [("目标风档","low"),("空调回报风档","auto"),("风档回读","风档反馈不一致")]):
+            pair=p.locator("#equipment .pair").filter(has=p.get_by_text(label,exact=True))
+            assert pair.count()==1 and expected in pair.inner_text(),(label,expected,p.locator("#equipment").inner_text())
         assert p.locator('input[name="power_coast"]').count()==0
         p.locator("#settings").click();p.locator("#edit").wait_for(state="visible")
         assert p.locator('input[name="power_coast_verified"]').count()==0

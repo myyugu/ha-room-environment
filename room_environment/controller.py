@@ -695,28 +695,30 @@ class Room:
             row["fan_reason"]="风档映射不可用"
             row["fan_invalid"]=True
             return
-        cur=next((k for k in ("low","medium","high") if c[k]==row["fan"]),None)
+        cur=next((k for k in LEVELS if c[k]==row["fan"]),None)
+        previous=next((k for k in LEVELS if c[k]==self.fan_guard.state.get("expected")),None)
         gap=(row["target"]-row.get("control_temp",row["temp"]))*(1 if row["mode"]=="heat" else -1)
-        level=fan_level(round(gap,3),cur,row["night"])
+        level=fan_level(round(gap,3),self.stage or previous or cur,row["night"])
         cap="low" if row["night"] and c["night_low"] else c.get("cap","high")
         if LEVELS.index(level)>LEVELS.index(cap):
             level=cap
         if level!=self.stage:
             self.stage,self.since=level,now
-        row["fan_level"]=level
+        desired=c[level]
+        row.update(fan_level=level,fan_target=desired,fan_feedback_issue=row["fan"]!=desired)
         urgent=row["night"] and (cur=="high" or (c["night_low"] and cur=="medium"))
-        phase=self.fan_guard.state["phase"]
-        if phase=="suspended":
-            reason="风档回退或外部覆盖 · 已暂停风档控制"
+        retry=self.fan_guard.state.get("expected")==desired
+        if self.fan_guard.state["phase"]=="suspended":
+            reason="风档安全状态异常 · 请核对"
             row["fan_invalid"]=True
         elif cur==level:
             reason="保持风档（HA回读非实机确认）"
-        elif not self.fan_guard.permits(now,row["fan"],c[level]):
-            reason="等待风档稳定回读或退避"
-        elif not urgent and (now-self.since<119 or now<self.fan_until-1):
+        elif not self.fan_guard.permits(now,row["fan"],desired):
+            reason="风档反馈不一致 · 等待120秒重发"
+        elif not retry and not urgent and (now-self.since<119 or now<self.fan_until-1):
             reason="等待换档"
         else:
-            row["set_fan_mode"]=c[level]
-            reason="夜间降档" if urgent else "调整风档"
+            row["set_fan_mode"]=desired
+            reason="风档反馈不一致 · 重发目标风档" if retry else "夜间降档" if urgent else "调整风档"
         row["fan_guard"]=self.fan_guard.public()
         row["fan_reason"]=reason

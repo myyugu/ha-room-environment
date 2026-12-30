@@ -1,5 +1,13 @@
 // UI strings only. Leave HA entity names, user input and JSON exports untouched.
 const roomEnglish={
+  "目标风档": "Target fan level",
+  "空调回报风档": "Reported fan level",
+  "HA回读匹配（非实机确认）": "HA readback matches (not physically confirmed)",
+  "风档反馈不一致": "Fan feedback mismatch",
+  "风档请求失败": "Fan request failed",
+  "风档安全状态异常": "Invalid fan safety state",
+  "等待120秒重发": "Wait for 120-second retry",
+  "重发目标风档": "Retry target fan level",
   "升级 · 全屋暂停并观察": "Upgrade: pause and observe all rooms",
   "正式版": "Stable",
   "正式版不支持自动启停": "Automatic power control is unavailable in the stable release.",
@@ -96,7 +104,7 @@ const roomEnglish={
   "全屋": "Home",
   "趋势": "Trends",
   "更多": "More",
-  "家庭环境控制 · 2.0.0": "Room climate · 2.0.0",
+  "家庭环境控制 · 2.0.1": "Room climate · 2.0.1",
   "全屋环境": "Home climate",
   "HA 当地时间": "HA time",
   "等待首次采样": "Awaiting first sample",

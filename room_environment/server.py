@@ -188,7 +188,7 @@ class Manager:
             today=datetime.fromtimestamp(time.time(),self.zone).date() if self.zone else None
             days={k:self.ledger.recent(k,today) for k in self.conf["rooms"]} if today else {}
             return dict(today=today.isoformat() if today else None,eco_days=days,
-                        time_zone=str(self.zone) if self.zone else None,version="2.0.0",
+                        time_zone=str(self.zone) if self.zone else None,version="2.0.1",
                         changes=self.db.execute("SELECT * FROM changes ORDER BY rowid DESC LIMIT 20").fetchall(),
                         inflight=list(self.inflight.values()),**self.conf,unit=self.unit,defaults={**DEFAULT,**profiles.NEW},rows=dict(self.rows),devices=self.devices,
                         error=self.error,last=self.last)
@@ -598,21 +598,7 @@ class Manager:
                 if not isinstance(value,dict):
                     raise ValueError("unsafe state")
                 if kind=="fan":
-                    phase=value.get("phase")
-                    if (phase not in ("idle","pending","echo","ha_stable","backoff","suspended")
-                            or not all(type(value.get(k)) is int and 0<=value[k]<=100 for k in ("failures","reverts"))
-                            or not healthy(value.get("at"))
-                            or (value.get("last_actual") is not None and not isinstance(value["last_actual"],str))
-                            or (phase in ("pending","echo","ha_stable","backoff") and not
-                                (isinstance(value.get("expected"),str) and type(value.get("reports")) is int
-                                 and value["reports"]>=0 and "last_report" in value and "first_echo" in value
-                                 and (value["last_report"] is None or healthy(value["last_report"]))
-                                 and (value["first_echo"] is None or healthy(value["first_echo"]))
-                                 and (phase not in ("echo","ha_stable") or healthy(value["first_echo"]))
-                                 and (phase!="ha_stable" or healthy(value["last_report"]))
-                                 and (phase!="backoff" or healthy(value.get("retry_at")))))):
-                        raise ValueError("fan state")
-                    ctl.fan_guard.state=value
+                    ctl.fan_guard.restore(value)
                 elif kind=="temperature":
                     if (not {"mode","failures","pending","last"}.issubset(value)
                             or value.get("mode") not in (None,"heat","cool") or not isinstance(value.get("failures"),dict)
@@ -848,6 +834,8 @@ class Manager:
                             with self.db:
                                 self._persist_safety(ac,ctl)
                 row[label]="已请求 "+str(payload)+(native if kind=="temperature" else "")
+                if kind=="fan_mode" and row.get("fan_feedback_issue"):
+                    row[label]="风档反馈不一致 · 已请求 "+str(payload)
             except DispatchCancelled as exc:
                 row[label]=str(exc)
                 row["fan_delivery_issue" if kind=="fan_mode" else "delivery_issue"]=True
@@ -881,7 +869,8 @@ class Manager:
                                 ctl.fan_guard.record(time.time(),row.get("fan"),value)
                                 ctl.fan_guard.fail(time.time(),"fan_connection_failed")
                             elif stage=="复核":
-                                ctl.fan_guard.suspend("fan_revalidation_failed")
+                                ctl.fan_guard.record(time.time(),row.get("fan"),value)
+                                ctl.fan_guard.fail(time.time(),"fan_revalidation_failed")
                             with self.db:
                                 self._persist_safety(ac,ctl)
                         row.setdefault("requests",{}).setdefault(kind,{}).update(phase="unverified",error=error)
@@ -1136,7 +1125,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if (self.client_address[0]!=ALLOWED or self.path!="/configure"
-                or self.headers.get("X-Room-UI")!="2.0.0"
+                or self.headers.get("X-Room-UI")!="2.0.1"
                 or self.headers.get_content_type()!="application/json"):
             return self.reply(403,{})
         try:

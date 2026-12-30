@@ -58,7 +58,7 @@ export function createNativeIngress({getHass, addonSlug, getOrigin, fetchImpl, s
   }
   return async function nativeIngress(path, options={}) {
     const write = path === "./configure";
-    if (!(write ? options.method === "POST" && options.headers?.["X-Room-UI"] === "2.0.0" &&
+    if (!(write ? options.method === "POST" && options.headers?.["X-Room-UI"] === "2.0.1" &&
       options.headers["Content-Type"] === "application/json" && typeof options.body === "string" : READ.test(path) &&
       (options.method === undefined || options.method === "GET"))) throw Error("不支持的家庭环境请求");
     const h = current(),uid=h.user.id,ws=h.connection;

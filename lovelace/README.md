@@ -32,6 +32,6 @@
 
 ## 可复现测试
 
-- 当前 2.0.0 固定版本：`node --test tests/test_native_visuals.mjs tests/test_native_ingress.mjs`，`python tools/build_lovelace.py --check`。验证生成后的实际原生卡片使用新版配置请求头、范围限制、同源会话、GET续期和POST不重放。
+- 当前 2.0.1 固定版本：`node --test tests/test_native_visuals.mjs tests/test_native_ingress.mjs`，`python tools/build_lovelace.py --check`。验证生成后的实际原生卡片使用新版配置请求头、范围限制、同源会话、GET续期和POST不重放。
 - 主应用界面在隔离 Chromium 的桌面及手机中英文场景验证。`python tools/check_stable_browser.py browser-evidence`（需配置可用 Chromium），使用虚构设备，不连接实际 HA。
 - 1.3.0 的 HACS 插件与屏幕尺寸历史验证保留在提交 `540323e140f0ac67ab50c59c82732706cc616ce3`；不能代替本版本的真实 HAOS、HACS 组合、Safari 或 Companion 验收。若可选面板异常，优先使用 App 原生管理员入口。

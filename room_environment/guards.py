@@ -10,8 +10,6 @@ MIN_OFF=10*60
 MIN_OVER=10*60
 MAX_GAP=180
 MAX_COAST=2*3600
-FAN_STABLE=300
-FAN_TIMEOUT=180
 
 
 def healthy(value):
@@ -173,83 +171,73 @@ class TemperatureGuard:
 
 
 class FanGuard:
-    """A HA cache match is an echo. Require a later distinct HA report and
-    a stability window; even then it is only HA-stable, never device-verified.
-    Failure/override budget survives all controller ticks and process restarts.
+    """Keep requested level separate from HA feedback; a mismatch is not a stop.
+    One retry per 120 seconds for the same target, with no retry-count cutoff.
+    A matching HA value is only a report, never proof of physical fan speed.
     """
+    RETRY=120
+    PHASES=("idle","pending","matched","mismatch","write_error","suspended")
+    LEGACY_FEEDBACK={"ha_value_reverted","external_fixed_override",
+        "external_unattributed_change","ha_report_stale","ha_echo_unverified",
+        "ha_echo_timeout","fan_write_unknown","fan_connection_failed",
+        "fan_revalidation_failed"}
     def __init__(self):
-        self.state={"phase":"idle","failures":0,"reverts":0,"at":0}
+        self.state={"version":2,"phase":"idle","failures":0,"reverts":0,"at":0}
     def suspend(self,why):
         self.state.update(phase="suspended",reason=why)
+    def restore(self,value):
+        phase=value.get("phase")
+        if (not healthy(value.get("at")) or value["at"]<0
+                or not all(type(value.get(k)) is int and value[k]>=0 for k in ("failures","reverts"))
+                or any(value.get(k) is not None and not isinstance(value[k],str)
+                       for k in ("last_actual","expected","before"))):
+            raise ValueError("fan state")
+        if value.get("version")==2:
+            if phase not in self.PHASES or (phase not in ("idle","suspended") and not value.get("expected")):
+                raise ValueError("fan state")
+            self.state=value
+            return
+        if phase not in ("idle","pending","echo","ha_stable","backoff","suspended"):
+            raise ValueError("legacy fan state")
+        if any(value.get(k) is not None and not healthy(value[k]) for k in ("last_report","first_echo","retry_at")):
+            raise ValueError("legacy fan timestamp")
+        if phase=="suspended" and value.get("reason") not in self.LEGACY_FEEDBACK:
+            # Preserve an explicitly suspended/corrupt state rather than
+            # treating a policy migration as authorization to control.
+            self.suspend(value.get("reason","legacy_unverified"))
+            return
+        expected=value.get("expected")
+        self.state.update(at=value["at"],phase="pending" if expected else "idle",
+                          failures=value["failures"],reverts=value["reverts"],
+                          expected=expected,reason="migrated_feedback_policy")
     def fail(self,now,why,revert=False):
         g=self.state
-        if g["phase"] in ("backoff","suspended"):
-            return
-        n=g.get("failures",0)+1
-        g.update(failures=n,reverts=g.get("reverts",0)+int(revert),reason=why)
-        if n>=2:
-            self.suspend(why)
-        else:
-            g.update(phase="backoff",retry_at=now+600)
+        if g["phase"]=="suspended":return
+        g.update(phase="write_error",reason=why,failures=g["failures"]+1,
+                 reverts=g["reverts"]+int(revert))
     def record(self,now,before,expected):
-        g=self.state
-        g.update(phase="pending",before=before,expected=expected,at=now,
-                 first_echo=None,last_report=None,reports=0,reason="awaiting_ha_echo")
+        self.state.update(phase="pending",before=before,expected=expected,at=now,
+                          reason="awaiting_ha_feedback")
     def observe(self,now,actual,proof,fixed):
         g=self.state
-        phase=g.get("phase","idle")
-        previous=g.get("last_actual")
-        g["last_actual"]=actual
-        if phase=="idle":
-            if previous is not None and actual!=previous and (actual in fixed or previous in fixed):
-                self.suspend("external_unattributed_change")
-            return
-        if phase=="suspended":
-            return
-        if not healthy(now) or now<g.get("at",0):
+        if g["phase"]=="suspended":return
+        if not healthy(now) or now<g["at"]:
             self.suspend("clock_reversed");return
+        g["last_actual"]=actual
         expected=g.get("expected")
-        # Any different fixed level after our echo is an external change;
-        # never tug-of-war with a manual user or another controller.
-        if actual in fixed and actual!=expected and (
-                phase in ("echo","ha_stable","backoff") or actual!=g.get("before")):
-            self.suspend("external_fixed_override");return
+        if expected is None:return
         if actual==expected:
-            if phase in ("pending","backoff"):
-                g.update(phase="echo",first_echo=now,last_report=None,reports=0,reason="ha_echo_only")
-            when=proof.get("reported") if isinstance(proof,dict) else None
-            if healthy(when) and g["at"]<=when<=now+10 and (
-                    g["last_report"] is None or when>g["last_report"]):
-                g.update(last_report=when,reports=g["reports"]+1)
-            if g["phase"]=="ha_stable" and (
-                    not healthy(g.get("last_report")) or now-g["last_report"]>MAX_GAP):
-                self.fail(now,"ha_report_stale");return
-            if g["phase"]=="echo":
-                if (g.get("reports",0)>=2 and now-g["first_echo"]>=FAN_STABLE
-                        and now-g["last_report"]<=MAX_GAP):
-                    g.update(phase="ha_stable",reason="ha_stable_not_device_confirmed")
-                elif now-g["first_echo"]>FAN_STABLE+FAN_TIMEOUT:
-                    self.fail(now,"ha_echo_unverified")
-            return
-        if phase in ("echo","ha_stable"):
-            self.fail(now,"ha_value_reverted",revert=True)
-        elif phase=="pending" and now-g["at"]>=FAN_TIMEOUT:
-            self.fail(now,"ha_echo_timeout")
+            g.update(phase="matched",reason="ha_match_not_device_confirmed")
+        else:
+            if g["phase"]=="matched":g["reverts"]+=1
+            g.update(phase="mismatch",reason="ha_feedback_mismatch")
     def permits(self,now,actual,expected):
         g=self.state
-        if g.get("phase")=="backoff" and not healthy(g.get("retry_at")):
-            self.suspend("invalid_fan_state");return False
-        if actual==expected or g["phase"]=="suspended":
+        if not healthy(now) or now<g["at"] or actual==expected or g["phase"]=="suspended":
             return False
-        if g["phase"] in ("pending","echo"):
-            return False
-        if g["phase"]=="ha_stable" and actual!=g.get("expected"):
-            return False
-        if g["phase"]=="backoff" and now<g.get("retry_at",now+1):
-            return False
-        return True
+        return expected!=g.get("expected") or now-g["at"]>=self.RETRY
     def public(self):
-        return {k:v for k,v in self.state.items() if k in ("phase","failures","reverts","reason","expected","retry_at","reports")}
+        return {k:v for k,v in self.state.items() if k in ("phase","failures","reverts","reason","expected","at")}
 
 
 def reported_unprotected(attrs):

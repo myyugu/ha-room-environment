@@ -61,7 +61,7 @@ const POLL=15000, TIMEOUT=25000;
 let reading,writing,epoch=0,retryTimer,incompatible=false;
 const mismatch=T("版本不匹配，已禁用写入。请核对应用与卡片版本并刷新。");
 async function request(path,msg,controller=new AbortController()){
-  const options=msg?{method:"POST",headers:{"Content-Type":"application/json","X-Room-UI":"2.0.0"},
+  const options=msg?{method:"POST",headers:{"Content-Type":"application/json","X-Room-UI":"2.0.1"},
     body:JSON.stringify(msg)}:{cache:"no-store"};
   const timer=setTimeout(()=>controller.abort(),TIMEOUT);
   try{
@@ -79,7 +79,7 @@ function cancelRead(){
   reading=null;
 }
 function applyStatus(data){
-  incompatible=data?.version!=="2.0.0"||data?.schema!==2||typeof data?.defaults?.observe!=="boolean"||typeof data?.defaults?.power_coast!=="boolean"||typeof data?.defaults?.power_coast_verified!=="boolean"||!Array.isArray(data?.defaults?.plan);
+  incompatible=data?.version!=="2.0.1"||data?.schema!==2||typeof data?.defaults?.observe!=="boolean"||typeof data?.defaults?.power_coast!=="boolean"||typeof data?.defaults?.power_coast_verified!=="boolean"||!Array.isArray(data?.defaults?.plan);
   if(incompatible)throw Error(mismatch);
   if(!data?.rooms||!data.rows||!Array.isArray(data.devices)||!Number.isInteger(data.rev))
     throw Error(T("应用返回的状态不完整"));
@@ -294,10 +294,10 @@ function control(){
     const box=el("div"),name=el("span",label);name.prepend(icon(kind));box.append(name,el("b",v));return box;
   }));
   $("#equipment").replaceChildren(pair(T("空调回报设温"),unit(r.setting,"°C")),pair(T("机内温度"),unit(r.internal,"°C")),
-    pair(T("空调模式"),names[r.mode]||T("未知")),pair(T("实际风档"),r.fan),pair(T("调温"),inactive?T("已暂停"):reason(r.reason)||T("等待采样")),
+    pair(T("空调模式"),names[r.mode]||T("未知")),pair(T("目标风档"),r.fan_target),pair(T("空调回报风档"),r.fan),pair(T("调温"),inactive?T("已暂停"):reason(r.reason)||T("等待采样")),
     pair(T("调风"),inactive?T("已暂停"):reason(r.fan_reason)||T("等待采样")),
     pair(T("温度请求保护"),r.temperature_isolated!=null?unit(r.temperature_isolated,"°C")+" · "+T("温度请求暂缓或隔离"):(T(({requested:"等待回读",ha_echo:"HA 回显匹配，设备未核实",ha_stable:"HA 后续报告稳定，设备未核实",ha_observed_not_device_confirmed:"HA 后续报告稳定，设备未核实",unverified:"回读不明，暂缓重试",backoff:"待重试",isolated:"请求值已隔离"})[r.temperature_guard?.pending?.unknown?"unverified":r.temperature_guard?.pending?.phase||r.temperature_guard?.last?.phase]||"—"))),
-    pair(T("风档回读"),T(({idle:"未请求",pending:"等待回读",echo:"HA初次回读",ha_stable:"HA稳定回读（非实机确认）",backoff:"回退退避",suspended:"风档控制已暂停"})[r.fan_guard?.phase]||"未知")));
+    pair(T("风档回读"),T(r.fan_target!=null?(r.fan_feedback_issue?"风档反馈不一致":"HA回读匹配（非实机确认）"):(({idle:"未请求",pending:"等待回读",matched:"HA回读匹配（非实机确认）",mismatch:"风档反馈不一致",write_error:"风档请求失败",suspended:"风档安全状态异常 · 请核对"})[r.fan_guard?.phase]||"未知"))));
   const hold=held(activeKey),override=state.overrides?.[activeKey];
   $("#toggle").replaceChildren(icon(c.enabled&&!hold?"pause":"play"),hold?T("结束定时暂停"):c.enabled?T("暂停房间"):T("启用房间"));
   $("#trial").hidden=!c.observe||inactive;
@@ -992,7 +992,7 @@ function historyView(){
   $("#noLog").textContent=historyRead?T("正在读取历史…"):!$("#retryHistory").hidden?T("历史读取失败"):T("最近 24 小时暂无记录");
   if(logRows===trendRows)return;
   logRows=trendRows;
-  const labels=[T("时间"),T("室温"),T("目标"),T("积分"),T("输出"),T("空调回报设温"),T("实际风档"),T("调温"),T("调风")];
+  const labels=[T("时间"),T("室温"),T("目标"),T("积分"),T("输出"),T("空调回报设温"),T("空调回报风档"),T("调温"),T("调风")];
   const open=new Set([...$$("#timeline details[open]")].map(d=>d.dataset.id));
   const focused=focusNode()?.closest?.("#timeline details")?.dataset.id;
   const table=$("tbody"),timeline=$("#timeline");
@@ -1047,12 +1047,13 @@ $("#report").onclick=()=>{
     stale:!fresh(r.time),temperature_valid:Number.isFinite(r.temp),humidity_valid:Number.isFinite(r.rh),
     delivery_issue:!!r.delivery_issue,fan_invalid:!!r.fan_invalid,
     temperature_jump_pending:r.temp_quality==="室温突跳待核验",control_estimate_valid:Number.isFinite(r.control_temp),
-    fan_feedback:known(r.fan_guard?.phase,["idle","pending","echo","ha_stable","backoff","suspended"]),
+    fan_feedback:known(r.fan_guard?.phase,["idle","pending","matched","mismatch","write_error","suspended"]),
+    fan_feedback_issue:!!r.fan_feedback_issue,
     fan_reverts:Number.isInteger(r.fan_guard?.reverts)?r.fan_guard.reverts:0,
     recovery_active:!!r.recovery?.active
   }));
   const link=el("a");link.download="room-diagnostics.json";
-  link.href=URL.createObjectURL(new Blob([JSON.stringify({schema:2,version:"2.0.0",unit:scale(),rows},null,2)],{type:"application/json"}));
+  link.href=URL.createObjectURL(new Blob([JSON.stringify({schema:2,version:"2.0.1",unit:scale(),rows},null,2)],{type:"application/json"}));
   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
 };
 $("#showTemp").onclick=()=>showSeries("temp");

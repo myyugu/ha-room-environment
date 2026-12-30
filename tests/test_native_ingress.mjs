@@ -2,7 +2,7 @@ import {strict as assert} from "node:assert";
 import {test} from "node:test";
 import {createNativeIngress} from "../lovelace/ingress.mjs";
 const slug="abcd0123_room_environment", route="/api/hassio_ingress/mock-r00m--env/";
-const post={method:"POST",headers:{"X-Room-UI":"2.0.0","Content-Type":"application/json"},body:'{"action":"toggle","key":"r1","rev":4}'};
+const post={method:"POST",headers:{"X-Room-UI":"2.0.1","Content-Type":"application/json"},body:'{"action":"toggle","key":"r1","rev":4}'};
 function fixture() {
   const events=[],cookies=[],calls=[],answers=[];
   const hass={user:{is_admin:true,id:"admin-a"},callWS:async msg=>{
@@ -73,7 +73,7 @@ test("actual generated card uses the same stable version-specific authenticated 
   const hass={user:{is_admin:true,id:"test-admin"},callWS:async msg=>msg.type.endsWith("/info")?{slug,ingress_url:route}:{session:"session_mock123"}};
   const request=actual.createNativeIngress({addonSlug:slug,getHass:()=>hass,getOrigin:()=> "https://ha.example.test",fetchImpl:async (url,opts)=>{calls.push([url,opts]);return {status:200}},setCookie:c=>cookies.push(c)});
   await request("./areas");await request("./discover");await request("./configure",post);
-  assert.equal(calls[2][1].headers["X-Room-UI"],"2.0.0");
-  for(const version of ["1","2.0.0b4","2.0.0b6"])await assert.rejects(request("./configure",{...post,headers:{...post.headers,"X-Room-UI":version}}),/不支持/);
+  assert.equal(calls[2][1].headers["X-Room-UI"],"2.0.1");
+  for(const version of ["1","2.0.0","2.0.0b4","2.0.0b6"])await assert.rejects(request("./configure",{...post,headers:{...post.headers,"X-Room-UI":version}}),/不支持/);
   assert.equal(calls.length,3);
 });

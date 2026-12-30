@@ -113,30 +113,78 @@ class Fixture:
         return [v for k,v in self.ha.writes if k=="hvac_mode"]
 
 class GuardTests(unittest.TestCase):
-    def test_fan_echo_revert_bounded(self):
+    def test_fan_echo_revert_fixed_interval_no_cutoff(self):
         g=FanGuard()
+        fixed={"low","medium","high"}
         g.record(10,"auto","low")
-        g.observe(70,"low",{"reported":70},{"low","medium","high"})
-        self.assertEqual(g.state["phase"],"echo")
-        g.observe(130,"auto",{"reported":130},{"low","medium","high"})
-        self.assertEqual(g.state["phase"],"backoff")
-        self.assertFalse(g.permits(300,"auto","low"))
-        self.assertTrue(g.permits(730,"auto","low"))
-        g.record(730,"auto","low")
-        g.observe(790,"low",{"reported":790},{"low","medium","high"})
-        g.observe(850,"auto",{"reported":850},{"low","medium","high"})
-        self.assertEqual(g.state["phase"],"suspended")
-        self.assertFalse(g.permits(99999,"auto","high"))
-        self.assertEqual(g.state["reverts"],2)
-    def test_fan_stable_distinct_not_device_ack(self):
+        g.observe(13,"low",{"reported":13},fixed)
+        self.assertEqual(g.state["phase"],"matched")
+        g.observe(14,"auto",{"reported":14},fixed)
+        self.assertEqual(g.state["phase"],"mismatch")
+        for t in range(130,130+120*140,120):
+            self.assertFalse(g.permits(t-1,"auto","low"))
+            self.assertTrue(g.permits(t,"auto","low"))
+            g.record(t,"auto","low")
+            g.observe(t+3,"low",{"reported":t+3},fixed)
+            g.observe(t+4,"auto",{"reported":t+4},fixed)
+            self.assertEqual(g.state["phase"],"mismatch")
+        self.assertEqual(g.state["reverts"],141)
+        self.assertFalse(g.permits(t+120,"low","low"))
+        self.assertTrue(g.permits(t+4,"auto","medium"))
+    def test_fan_matching_is_report_only(self):
         g=FanGuard();g.record(10,"auto","low")
         for t in (70,130,190,250,310,370):
             g.observe(t,"low",{"reported":70},{"low","medium","high"})
-        self.assertNotEqual(g.state["phase"],"ha_stable")
-        g.observe(400,"low",{"reported":400},{"low","medium","high"})
-        self.assertEqual(g.state["phase"],"ha_stable")
+            self.assertEqual(g.state["phase"],"matched")
+            self.assertFalse(g.permits(t,"low","low"))
+            self.assertEqual(g.state["reason"],"ha_match_not_device_confirmed")
         g.observe(460,"medium",{"reported":460},{"low","medium","high"})
-        self.assertEqual(g.state["phase"],"suspended")
+        self.assertEqual(g.state["phase"],"mismatch")
+        self.assertTrue(g.permits(460,"medium","low"))
+    def test_fan_restart_migrates_feedback_reversal_and_keeps_rate(self):
+        g=FanGuard();g.restore(dict(phase="suspended",reason="ha_value_reverted",
+            expected="low",before="auto",at=1000,failures=2,reverts=2))
+        g.observe(1010,"auto",{},{"low","medium","high"})
+        self.assertEqual(g.state["phase"],"mismatch")
+        self.assertFalse(g.permits(1119,"auto","low"))
+        self.assertTrue(g.permits(1120,"auto","low"))
+        g.record(1120,"auto","low")
+        h=FanGuard();h.restore(copy.deepcopy(g.state))
+        self.assertFalse(h.permits(1239,"auto","low"))
+        self.assertTrue(h.permits(1240,"auto","low"))
+        h.fail(1121,"fan_write_unknown")
+        self.assertFalse(h.permits(1239,"auto","low"))
+        self.assertTrue(h.permits(1240,"auto","low"))
+    def test_fan_manager_feedback_mismatch_continues_at_120s(self):
+        h=FakeHA("heat",20)
+        f=Fixture(h,fan=True,low="low",medium="medium",high="high",power_coast=False)
+        times=[]
+        for m in range(18):
+            h.fan="auto"  # synthetic remote reverts every time
+            before=len([v for k,v in h.writes if k=="fan_mode"])
+            row=f.step(m,22.0)
+            after=len([v for k,v in h.writes if k=="fan_mode"])
+            if after>before:
+                times.append(m)
+                self.assertEqual(after-before,1)
+                self.assertEqual(h.fan,"low")
+            self.assertTrue(row["regulating"],row)
+            self.assertEqual(row["fan_target"],"low")
+            self.assertTrue(row["fan_feedback_issue"])
+        self.assertGreaterEqual(len(times),6,times)
+        self.assertTrue(all(b-a==2 for a,b in zip(times,times[1:])),times)
+        n=len(h.writes)
+        for m in range(18,23):
+            h.fan="low"
+            f.step(m,22.0)
+        self.assertEqual(len([v for k,v in h.writes if k=="fan_mode"]),len(times))
+        f.manager.conf["rooms"]["r1"]["enabled"]=False
+        f.cfg["enabled"]=False
+        h.fan="auto"
+        f.step(23,22.0)
+        self.assertEqual(len([v for k,v in h.writes if k=="fan_mode"]),len(times))
+        self.assertEqual(f.power(),[])
+        f.manager.db.close()
     def test_recovery_native_mirrors_and_limits(self):
         for mode,target,setting,temp,proposal in (("heat",20,17,20.5,20),("cool",26,29,25.5,26)):
             g=ReturnGuard();g.transition(True,100);g.transition(False,200)
