@@ -52,6 +52,11 @@ class Ledger:
         self.db=db
         self.anchor={}
         self.strategy_anchor={}
+        # Last accepted HA report for the current binding. Independent of
+        # interval anchors: a pause, regression or failed sample clears
+        # continuity but cannot make an older cached report valid again.
+        # Process restart deliberately discards all in-memory evidence.
+        self.report_highwater={}
         for prefix in ("eco","eco_strategy"):
             db.execute(f"""CREATE TABLE IF NOT EXISTS {prefix}_daily(
                 room TEXT NOT NULL, day TEXT NOT NULL, seconds INTEGER NOT NULL,
@@ -69,6 +74,7 @@ class Ledger:
 
     def delete(self,key):
         self.forget(key)
+        self.report_highwater.pop(key,None)
         for prefix in ("eco","eco_strategy"):
             self.db.execute(f"DELETE FROM {prefix}_daily WHERE room=?",(key,))
             self.db.execute(f"DELETE FROM {prefix}_watermark WHERE room=?",(key,))
@@ -96,10 +102,17 @@ class Ledger:
         report=row.get("temperature_reported")
         row.update(eco_strategy_counted_s=0,eco_strategy_running=False,
                    eco_counted_s=0,eco_verified=False)
+        last_report=self.report_highwater.get(key)
+        if (not finite(report) or not -10<=now-report<=1800
+                or (last_report is not None and last_report[0]==binding and report<last_report[1])):
+            # Timestamp regression is invalid for BOTH metrics. Keep the
+            # highest valid report even after dropping both interval anchors.
+            self.forget(key)
+            return
+        self.report_highwater[key]=(binding,report)
         old=self.strategy_anchor.pop(key,None)
         previous=self._watermark("eco_strategy",key)
-        if (strategy_eligible(row) and finite(report) and -10<=now-report<=1800
-                and (previous is None or now>=previous)):
+        if (strategy_eligible(row) and (previous is None or now>=previous)):
             signature=(str(zone),binding,row["mode"],row["base"])
             if old and signature==old[1] and 0<now-old[0]<=MAX_GAP:
                 row["eco_strategy_counted_s"]=self._credit("eco_strategy",key,old[0],now,zone)
@@ -108,7 +121,7 @@ class Ledger:
             row["eco_strategy_running"]=True
 
         old=self.anchor.pop(key,None)
-        if not eligible(row) or not finite(report) or not -10<=now-report<=REPORT_GAP:
+        if not eligible(row) or not -10<=now-report<=REPORT_GAP:
             return
         signature=(str(zone),binding,row["mode"],row["target"],row["base"],row["setting"])
         previous=self._watermark("eco",key)
@@ -119,8 +132,6 @@ class Ledger:
         # successful controller samples agree. Credit only at a later report.
         compatible=(old and signature==old[1] and 0<now-old[3]<=MAX_GAP
                     and 0<now-old[0]<=REPORT_GAP and 0<=report-old[2]<=REPORT_GAP)
-        if old and report<old[2]:
-            return
         if compatible and report==old[2]:
             self.anchor[key]=(old[0],signature,report,now)
             return

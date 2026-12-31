@@ -50,6 +50,30 @@ class DualLedgerTests(unittest.TestCase):
             self.observe(offset,temperature_reported=START+240)
         self.assertEqual(self.totals(False),240)
         self.assertEqual(self.observe(780)["eco_counted_s"],0)
+    def test_report_regression_remains_invalid_after_anchor_clear(self):
+        self.observe();self.observe(30)
+        for offset,report in ((60,10),(70,20)):
+            row=self.observe(offset,temperature_reported=START+report)
+            self.assertFalse(row["eco_strategy_running"])
+            self.assertFalse(row["eco_verified"])
+            self.assertEqual(row["eco_strategy_counted_s"],0)
+            self.assertEqual(row["eco_counted_s"],0)
+            self.ledger.clear()
+        # Equal actual report may re-establish a strategy endpoint; it never
+        # makes a previously broken interval eligible.
+        recovery=self.observe(80,temperature_reported=START+30)
+        self.assertTrue(recovery["eco_strategy_running"])
+        self.assertEqual(recovery["eco_strategy_counted_s"],0)
+        self.assertEqual(recovery["eco_counted_s"],0)
+        self.assertEqual(self.observe(140)["eco_strategy_counted_s"],60)
+        self.assertEqual(self.totals(True),90)
+        self.assertEqual(self.totals(False),90)
+        # A different binding can have an independently older report, but
+        # must not inherit time from the preceding device.
+        rebound=self.observe(160,binding="b",temperature_reported=START+120)
+        self.assertTrue(rebound["eco_strategy_running"])
+        self.assertEqual(rebound["eco_strategy_counted_s"],0)
+        self.assertEqual(rebound["eco_counted_s"],0)
     def test_direction_and_missing_reference(self):
         for offset,changes in [(0,{"comfort_reference":None}),(60,{"comfort_reference":19}),
              (120,{"eco_effective":False}),(180,{"temperature_pending":True})]:
@@ -115,6 +139,37 @@ class DualLedgerTests(unittest.TestCase):
         self.assertEqual(self.observe(180)["eco_strategy_counted_s"],60)
 
 class CycleInterruptionTests(unittest.TestCase):
+    def test_actual_cycle_regressing_climate_report_breaks_both(self):
+        class AwayHA(FakeHA):
+            def call(self,path,body=None,*,dispatch=None):
+                out=super().call(path,body,dispatch=dispatch)
+                if path=="states":
+                    out.append(dict(entity_id="binary_sensor.synthetic_presence",state="off",
+                        attributes={"device_class":"occupancy"},last_changed=self.iso(START-7200)))
+                return out
+        h=AwayHA("heat",20);h.temp=20
+        f=Fixture(h,power_coast=False,eco=100,heat=22,basis="direct",
+                  occupancy=["binary_sensor.synthetic_presence"])
+        m=f.manager;self.addCleanup(m.db.close)
+        # Fresh sensor/other HA inputs and effective PI remain valid. Only the
+        # climate report timestamp is out of order for two controller cycles.
+        for t,report,count,verified in ((0,0,0,0),(30,30,30,30),(60,10,0,0),
+                                      (70,20,0,0),(80,80,0,0),(140,140,60,0),
+                                      (200,200,60,60)):
+            h.now=START+t;h.climate_stamp=START+report
+            with patch("server.time.time",return_value=h.now),patch("server.time.monotonic",return_value=t):
+                m.cycle()
+            row=m.rows["r1"]
+            self.assertTrue(row["regulating"],row)
+            self.assertEqual(row["temperature_reported"],START+report,row)
+            self.assertEqual(row["eco_strategy_counted_s"],count,row)
+            self.assertEqual(row["eco_counted_s"],verified,row)
+            if report<30 and t>=60:
+                self.assertFalse(row["eco_strategy_running"],row)
+                self.assertFalse(row["eco_verified"],row)
+        self.assertEqual(sum(m.ledger.recent("r1",T0.date(),strategy=True).values()),150)
+        self.assertEqual(sum(m.ledger.recent("r1",T0.date()).values()),90)
+
     def test_actual_cycle_interrupted_without_log_breaks_both(self):
         class AwayHA(FakeHA):
             fail=False
