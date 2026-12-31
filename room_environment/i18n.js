@@ -1,5 +1,13 @@
 // UI strings only. Leave HA entity names, user input and JSON exports untouched.
 const roomEnglish={
+  "今日节能策略运行时长":"Strategy runtime today",
+  "节能策略运行时长":"Eco strategy runtime",
+  "今日 HA 回读验证设温时长":"HA-verified setpoint time today",
+  "HA 回读验证设温时长":"HA-verified setpoint duration",
+  "HA 回读验证":"HA readback verified",
+  "统计无人节能目标实际放宽且有效调控的时间。待回读或单一请求隔离不一定停止策略。缺测、暂停和重启不补算。旧策略历史未知。":"Time with an effective unoccupied setback and valid regulation. Pending or isolated requests do not necessarily stop the strategy. Missing samples, pauses and restarts are excluded. Older strategy runtime is unknown.",
+  "仅统计 HA 回读设温相对同状态舒适设温参考方向性降低需求且连续核验的区间。不是设备物理确认、压缩机运行时间或实测省电量。各房间时长相加，按 HA 日期跨日拆分。":"Only continuously corroborated HA setpoints in the lower-demand direction relative to the same-state comfort reference. Not physical confirmation, compressor runtime or measured electricity savings. Room times add and split by HA date.",
+  "各房间时长相加；缺测和旧策略历史未知。HA 回读验证是相对舒适设温参考，不是设备确认或实测省电量。":"Room durations add up; gaps and older strategy runtime are unknown. HA readback is relative to the comfort reference, not physical confirmation or measured savings.",
   "目标风档": "Target fan level",
   "空调回报风档": "Reported fan level",
   "HA回读匹配（非实机确认）": "HA readback matches (not physically confirmed)",

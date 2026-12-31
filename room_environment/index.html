@@ -46,7 +46,7 @@
   <div class="panel help"><div class="line"><h2>房间管理</h2><button id="add" data-icon="plus" disabled>添加房间</button></div><button id="showScan" hidden>从 HA 导入房间</button><h3>控制说明</h3>
     <h3>温度与湿度</h3><p>以独立温度计为准。生效目标包含节电调整，空调回报设温是设备当前报告的设定值。湿度仅监测。开启体感补偿后可用湿度参与 PI，缺失时按温度调节。</p>
     <h3>手动操作</h3><p>使用遥控器前先暂停对应房间。只想自行调风时，在房间设置中关闭智能调风。</p>
-    <h3>节电时长</h3><p>按 HA 本地日期记录已核验策略时长，跨日拆分，各房间分别计时。升级前后统计口径不同，不能据此推算用电量。</p>
+    <h3>节能策略运行时长</h3><p>统计无人节能目标实际放宽且有效调控的时间。待回读或单一请求隔离不一定停止策略。缺测、暂停和重启不补算。旧策略历史未知。</p><h3>HA 回读验证设温时长</h3><p>仅统计 HA 回读设温相对同状态舒适设温参考方向性降低需求且连续核验的区间。不是设备物理确认、压缩机运行时间或实测省电量。各房间时长相加，按 HA 日期跨日拆分。</p>
   </div>
 </section>
 <div id="dashboard" hidden>
@@ -55,7 +55,7 @@
     <article><span data-icon="temp">平均室温</span><strong id="tempAvg">—</strong><small id="tempCount"></small></article>
     <article><span data-icon="drop">平均湿度</span><strong id="rhAvg">—</strong><small id="rhCount"></small></article>
     <article><span data-icon="rooms">已启用房间</span><strong id="counts">—</strong><small id="running"></small></article>
-    <article><span data-icon="leaf">今日节电策略时长</span><strong id="todayEco">—</strong><small>各房间时长相加</small></article>
+    <article class="ecoKpi"><span data-icon="leaf">今日节能策略运行时长</span><strong id="todayEco">—</strong><small>各房间时长相加</small><small class="verifiedLabel">今日 HA 回读验证设温时长</small><strong id="todayVerified">—</strong></article>
   </div>
   <div class="layout">
     <section class="panel statusPanel">
@@ -109,11 +109,11 @@
       <div id="cards"></div>
     </section>
     <section class="panel energy" id="energy" tabindex="-1">
-      <div class="line"><h2>节电策略时长</h2><span class="muted">近 7 日</span></div>
+      <div class="line"><h2>节能策略运行时长</h2><span class="muted">近 7 日</span></div>
       <strong id="weekTotal">—</strong>
       <div id="bars"></div><div id="nativeBars" hidden aria-hidden="true"></div>
       <small id="weekInfo"></small>
-      <small>按 HA 日期汇总已核验策略时长，缺测不补算。不是实测省电量。</small>
+      <h3>HA 回读验证设温时长</h3><strong id="verifiedWeekTotal">—</strong><div id="verifiedDays"></div><small>各房间时长相加；缺测和旧策略历史未知。HA 回读验证是相对舒适设温参考，不是设备确认或实测省电量。</small>
     </section>
     <section class="panel" id="logs">
       <div class="line"><h2 id="logTitle">最近决策</h2><button id="download" data-icon="export">导出日志</button></div>

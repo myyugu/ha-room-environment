@@ -751,6 +751,7 @@ class Manager:
                 continue
             with self.lock:
                 if not self._allowed(key,c,generation):
+                    row["eco_control_interrupted"]=True
                     row[label]="暂停或配置变化，取消"
                     row["fan_delivery_issue" if kind=="fan_mode" else "delivery_issue"]=True
                     continue
@@ -770,6 +771,8 @@ class Manager:
                 requested_mode=value if kind=="hvac_mode" else row["mode"]
                 if (actual["state"]!=row["mode"] or actual_value!=row[attr]
                         or (a.get("hvac_modes") is not None and requested_mode not in a["hvac_modes"])):
+                    if actual["state"]!=row["mode"]:
+                        row["eco_control_interrupted"]=True
                     row[label]="设备状态变化，跳过"
                     row["fan_delivery_issue" if kind=="fan_mode" else "delivery_issue"]=True
                     continue
@@ -838,6 +841,8 @@ class Manager:
                 if kind=="fan_mode" and row.get("fan_feedback_issue"):
                     row[label]="风档反馈不一致 · 已请求 "+str(payload)
             except DispatchCancelled as exc:
+                # Revalidation cancelled control (not merely a rejected setpoint).
+                row["eco_control_interrupted"]=True
                 row[label]=str(exc)
                 row["fan_delivery_issue" if kind=="fan_mode" else "delivery_issue"]=True
                 row.setdefault("requests",{})[kind]=dict(phase="cancelled",expected=value)
@@ -850,6 +855,8 @@ class Manager:
                                 with self.db:
                                     self._persist_safety(ac,ctl)
             except Exception as exc:
+                if isinstance(exc,(OSError,ConnectionError,TimeoutError,http.client.HTTPException)):
+                    row["eco_control_interrupted"]=True
                 detail=str(exc) if re.fullmatch(r"HA HTTP [0-9]{3}",str(exc)) else type(exc).__name__
                 error=stage+"失败 · "+detail
                 row[label]=error
@@ -1080,6 +1087,7 @@ class Manager:
             except Exception as exc:
                 print("cycle",type(exc).__name__,flush=True)
                 with self.lock:
+                    self.ledger.clear()
                     for key,cfg in self.conf["rooms"].items():
                         self._revoke_power(cfg["ac"],self.controllers.setdefault(key,Room()),
                                            "ha_cycle_interrupted")

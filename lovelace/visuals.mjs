@@ -26,7 +26,7 @@ export function ecoApexConfig(entity, data, now=Date.now()) {
   if(dayOffset)span.offset=(dayOffset>0?"+":"")+dayOffset+"d";
   return {
     type:"custom:apexcharts-card",graph_span:"7d",span,cache:false,
-    header:{show:false},series:[{entity,name:"已确认节电时长",unit:" 小时",type:"column",color:"#E6E5E1",
+    header:{show:false},series:[{entity,name:"节能策略运行时长",unit:" 小时",type:"column",color:"#E6E5E1",
       data_generator:"return "+JSON.stringify(data)+";",extend_to:false,show:{in_header:false}}],
     apex_config:{chart:{height:144,toolbar:{show:false},animations:{enabled:false}},legend:{show:false},
       stroke:{width:0},grid:{show:false},dataLabels:{enabled:false},tooltip:{enabled:false},

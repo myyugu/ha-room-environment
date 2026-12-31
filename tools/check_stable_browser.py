@@ -11,6 +11,9 @@ m=Manager(":memory:",lambda *_: (_ for _ in ()).throw(RuntimeError("no HA")))
 m.zone=timezone.utc;m.last=int(time.time());m.error=""
 m.conf.update(paused=True,rooms={"r1":{**DEFAULT,**profiles.NEW,"name":"示例书房","ac":"climate.fake","temp":"sensor.fake"}})
 m.rows={"r1":dict(time=m.last,mode="heat",temp=21.2,target=20,setting=17,observe=True,status="paused",unit="°C",regulating=False,fan_target="low",fan="auto",fan_guard={"phase":"mismatch"},fan_feedback_issue=True,fan_reason="风档反馈不一致 · 等待120秒重发")}
+today=__import__("datetime").datetime.fromtimestamp(m.last,timezone.utc).date().isoformat()
+m.db.execute("INSERT INTO eco_strategy_daily VALUES(?,?,?)",("r1",today,5400))
+m.db.execute("INSERT INTO eco_daily VALUES(?,?,?)",("r1",today,1800))
 st=m.public();m.db.close()
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -19,7 +22,7 @@ threading.Thread(target=srv.serve_forever,daemon=True).start()
 url=f"http://127.0.0.1:{srv.server_port}/index.html#room/r1"
 out=Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
 with sync_playwright() as pw:
-    b=pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH","/usr/bin/chromium"),args=["--no-sandbox"])
+    b=pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH") or pw.chromium.executable_path,args=["--no-sandbox"])
     for width,lang in [(1440,"zh"),(390,"zh"),(320,"zh"),(390,"en")]:
         p=b.new_page(viewport={"width":width,"height":900},is_mobile=width<500,has_touch=width<500)
         errs=[];p.on("pageerror",lambda e:errs.append(str(e)))
@@ -40,8 +43,33 @@ with sync_playwright() as pw:
         p.locator("#settings").click();p.locator("#edit").wait_for(state="visible")
         assert p.locator('input[name="power_coast_verified"]').count()==0
         p.screenshot(path=str(out/f"stable-{width}-{lang}.png"))
+        p.locator("#edit .close").first.click()
+        assert p.locator("#current").get_by_text("今日节能策略运行时长" if lang=="zh" else "Strategy runtime today",exact=True).count()==1
+        assert p.locator("#current").get_by_text("今日 HA 回读验证设温时长" if lang=="zh" else "HA-verified setpoint time today",exact=True).count()==1
+        p.locator('.nav a[href="#overview"]').click()
+        p.locator("#todayEco").wait_for(state="visible")
+        assert "01:30" in p.locator("#todayEco").inner_text()
+        assert "00:30" in p.locator("#todayVerified").inner_text()
+        assert p.locator("#verifiedDays span").count()==7
+        assert p.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),"overview overflow"
+        p.screenshot(path=str(out/f"duration-overview-{width}-{lang}.png"))
+        p.locator('.nav a[href="#trends"]').click()
+        p.locator("#download").wait_for(state="visible")
+        assert p.locator("#verifiedWeekTotal").is_visible()
+        assert p.locator("#verifiedDays span").count()==7
+        assert p.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),"trends overflow"
+        with p.expect_download() as download:
+            p.locator("#download").click()
+        exported=json.loads(Path(download.value.path()).read_text())
+        assert exported["eco_strategy_days"][today]==5400 and exported["eco_ha_verified_days"][today]==1800
+        assert exported["rows"]
+        p.screenshot(path=str(out/f"duration-trends-{width}-{lang}.png"))
+        p.locator('.nav a[href="#more"]').click()
+        label="HA 回读验证设温时长" if lang=="zh" else "HA-verified setpoint duration"
+        p.locator("#more").get_by_text(label,exact=True).wait_for(state="visible")
+        assert p.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),"more overflow"
         assert not errs,errs
-        print("PASS",width,lang,"stable room/settings, no power toggle",flush=True)
+        print("PASS",width,lang,"stable room/settings, dual metrics overview/trends/more/export, no power toggle",flush=True)
         p.close()
     b.close()
 srv.shutdown()

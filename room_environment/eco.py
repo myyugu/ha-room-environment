@@ -28,9 +28,10 @@ def strategy_eligible(row):
     return (not row.get("observe") and row.get("status") in ("active","issue")
             and row.get("regulating") is True and row.get("eco") is True
             and all(finite(row.get(k)) for k in ("base","target","setting","temp"))
-            and row["base"]!=row["target"] and row.get("presence")=="off"
+            and mode in ("heat","cool") and (-1 if mode=="heat" else 1)*(row["target"]-row["base"])>0
+            and row.get("presence")=="off"
             and not row.get("protected") and mode in ("heat","cool")
-            and not row.get("frozen") and not row.get("superseded")
+            and not row.get("frozen") and not row.get("superseded") and not row.get("eco_control_interrupted")
             and row.get("power_guard",{}).get("phase")!="locked"
             and (not row.get("requires_rh",mode=="cool") or finite(row.get("rh"))))
 
@@ -118,6 +119,8 @@ class Ledger:
         # successful controller samples agree. Credit only at a later report.
         compatible=(old and signature==old[1] and 0<now-old[3]<=MAX_GAP
                     and 0<now-old[0]<=REPORT_GAP and 0<=report-old[2]<=REPORT_GAP)
+        if old and report<old[2]:
+            return
         if compatible and report==old[2]:
             self.anchor[key]=(old[0],signature,report,now)
             return
