@@ -187,7 +187,8 @@ class Manager:
         with self.lock:
             today=datetime.fromtimestamp(time.time(),self.zone).date() if self.zone else None
             days={k:self.ledger.recent(k,today) for k in self.conf["rooms"]} if today else {}
-            return dict(today=today.isoformat() if today else None,eco_days=days,
+            strategy_days={k:self.ledger.recent(k,today,strategy=True) for k in self.conf["rooms"]} if today else {}
+            return dict(today=today.isoformat() if today else None,eco_days=days,eco_strategy_days=strategy_days,
                         time_zone=str(self.zone) if self.zone else None,version="2.0.1",
                         changes=self.db.execute("SELECT * FROM changes ORDER BY rowid DESC LIMIT 20").fetchall(),
                         inflight=list(self.inflight.values()),**self.conf,unit=self.unit,defaults={**DEFAULT,**profiles.NEW},rows=dict(self.rows),devices=self.devices,
@@ -978,7 +979,8 @@ class Manager:
                     return
                 with self.db:
                     if current and not self.error and self.last==row["time"]:
-                        self.ledger.observe(key,row,zone)
+                        self.ledger.observe(key,row,zone,binding=(ac,c.get("_temperature_identity"),
+                            c["temp"],c.get("rh"),c.get("outdoor"),c.get("opening"),tuple(sorted(sources(c)))))
                     else:
                         self.ledger.forget(key)
                     self.db.execute("INSERT INTO log VALUES(?,?,?)",
@@ -1021,7 +1023,7 @@ class Manager:
             mono=time.monotonic()
         except Exception:
             with self.lock:
-                self.ledger.anchor.clear()
+                self.ledger.clear()
                 for key,cfg in self.conf["rooms"].items():
                     ctl=self.controllers.setdefault(key,Room())
                     self._revoke_power(cfg["ac"],ctl,"ha_sampling_connection_failed")
@@ -1030,7 +1032,7 @@ class Manager:
         jobs=[]
         with self.lock:
             if rev!=self.conf["rev"] or self.stop.is_set():
-                self.ledger.anchor.clear()
+                self.ledger.clear()
                 return
             self.devices=devices
             self.ownership=ownership

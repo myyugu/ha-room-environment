@@ -1,8 +1,11 @@
-"""Per-room confirmed mode intervals. No integration across process boundaries."""
+"""Independent strategy runtime and HA-verified reduced-demand intervals."""
 from datetime import datetime, time, timedelta
 from math import isfinite
 
 MAX_GAP=90
+# Bound deferred credit while waiting for a distinct HA report. Never extend
+# past the last corroborated endpoint; this is not device-origin evidence.
+REPORT_GAP=300
 
 
 def split_days(start,end,zone):
@@ -16,72 +19,125 @@ def split_days(start,end,zone):
         start=stop
 
 
+def finite(v):
+    return type(v) in (int,float) and isfinite(v)
+
+
+def strategy_eligible(row):
+    mode=row.get("mode")
+    return (not row.get("observe") and row.get("status") in ("active","issue")
+            and row.get("regulating") is True and row.get("eco") is True
+            and all(finite(row.get(k)) for k in ("base","target","setting","temp"))
+            and row["base"]!=row["target"] and row.get("presence")=="off"
+            and not row.get("protected") and mode in ("heat","cool")
+            and not row.get("frozen") and not row.get("superseded")
+            and row.get("power_guard",{}).get("phase")!="locked"
+            and (not row.get("requires_rh",mode=="cool") or finite(row.get("rh"))))
+
+
 def eligible(row):
-    return (not row.get("observe") and row.get("status")=="active" and row.get("regulating")
-            and row.get("eco") and row.get("eco_effective") is True and row.get("base")!=row.get("target")
-            and row.get("presence")=="off" and not row.get("protected")
-            and row.get("mode") in ("heat","cool")
+    # Separate same-state comfort-reference evidence. An HA report is not
+    # a physical setpoint acknowledgement and gives no measured energy data.
+    return (strategy_eligible(row) and row.get("status")=="active"
+            and row.get("eco_effective") is True and finite(row.get("comfort_reference"))
+            and (-1 if row["mode"]=="heat" else 1)*(row["setting"]-row["comfort_reference"])>1e-5
             and row.get("hvac_action","unsupported") in (
                 "unsupported","idle","heating" if row["mode"]=="heat" else "cooling")
-            and not row.get("delivery_issue")
-            and not row.get("temperature_pending") and not row.get("frozen")
-            and row.get("setting") is not None and row.get("temp") is not None
-            and (not row.get("requires_rh",row.get("mode")=="cool") or row.get("rh") is not None))
+            and not row.get("delivery_issue") and not row.get("temperature_pending"))
 
 
 class Ledger:
     def __init__(self,db):
         self.db=db
         self.anchor={}
-        db.execute("""CREATE TABLE IF NOT EXISTS eco_daily(
-            room TEXT NOT NULL, day TEXT NOT NULL, seconds INTEGER NOT NULL,
-            PRIMARY KEY(room,day))""")
-        db.execute("""CREATE TABLE IF NOT EXISTS eco_watermark(
-            room TEXT PRIMARY KEY, stamp INTEGER NOT NULL)""")
+        self.strategy_anchor={}
+        for prefix in ("eco","eco_strategy"):
+            db.execute(f"""CREATE TABLE IF NOT EXISTS {prefix}_daily(
+                room TEXT NOT NULL, day TEXT NOT NULL, seconds INTEGER NOT NULL,
+                PRIMARY KEY(room,day))""")
+            db.execute(f"""CREATE TABLE IF NOT EXISTS {prefix}_watermark(
+                room TEXT PRIMARY KEY, stamp INTEGER NOT NULL)""")
 
     def forget(self,key):
         self.anchor.pop(key,None)
+        self.strategy_anchor.pop(key,None)
+
+    def clear(self):
+        self.anchor.clear()
+        self.strategy_anchor.clear()
 
     def delete(self,key):
         self.forget(key)
-        self.db.execute("DELETE FROM eco_daily WHERE room=?",(key,))
-        self.db.execute("DELETE FROM eco_watermark WHERE room=?",(key,))
+        for prefix in ("eco","eco_strategy"):
+            self.db.execute(f"DELETE FROM {prefix}_daily WHERE room=?",(key,))
+            self.db.execute(f"DELETE FROM {prefix}_watermark WHERE room=?",(key,))
 
-    def observe(self,key,row,zone):
-        # Each sample is an endpoint, never a reason to assume the next minute.
-        old=self.anchor.pop(key,None)
+    def _watermark(self,prefix,key):
+        result=self.db.execute(f"SELECT stamp FROM {prefix}_watermark WHERE room=?",(key,)).fetchone()
+        return result[0] if result else None
+
+    def _credit(self,prefix,key,start,now,zone):
+        if self._watermark(prefix,key)!=start:
+            return 0
+        for day,seconds in split_days(start,now,zone):
+            self.db.execute(f"""INSERT INTO {prefix}_daily VALUES(?,?,?)
+                ON CONFLICT(room,day) DO UPDATE SET seconds=seconds+excluded.seconds""",
+                (key,day,seconds))
+        return now-start
+
+    def _mark(self,prefix,key,now):
+        self.db.execute(f"INSERT OR REPLACE INTO {prefix}_watermark VALUES(?,?)",(key,now))
+
+    def observe(self,key,row,zone,binding=None):
+        # The server calls under its lock and SQLite transaction only for
+        # current successful samples. No interval bridges a restart.
         now=row["time"]
-        row.update(eco_counted_s=0,eco_verified=False)
         report=row.get("temperature_reported")
-        if (not eligible(row) or type(report) not in (int,float) or not isfinite(report)
-                or not -10<=now-report<=MAX_GAP):
+        row.update(eco_strategy_counted_s=0,eco_strategy_running=False,
+                   eco_counted_s=0,eco_verified=False)
+        old=self.strategy_anchor.pop(key,None)
+        previous=self._watermark("eco_strategy",key)
+        if (strategy_eligible(row) and finite(report) and -10<=now-report<=1800
+                and (previous is None or now>=previous)):
+            signature=(str(zone),binding,row["mode"],row["base"])
+            if old and signature==old[1] and 0<now-old[0]<=MAX_GAP:
+                row["eco_strategy_counted_s"]=self._credit("eco_strategy",key,old[0],now,zone)
+            self._mark("eco_strategy",key,now)
+            self.strategy_anchor[key]=(now,signature)
+            row["eco_strategy_running"]=True
+
+        old=self.anchor.pop(key,None)
+        if not eligible(row) or not finite(report) or not -10<=now-report<=REPORT_GAP:
             return
-        # Do not integrate a repeated cache timestamp even if PI agrees.
-        if old and report<=old[2]:
+        signature=(str(zone),binding,row["mode"],row["target"],row["base"],row["setting"])
+        previous=self._watermark("eco",key)
+        if previous is not None and previous>now:
             return
-        signature=(str(zone),row["mode"],row["target"],row["base"],row["setting"])
-        compatible=old and old[1]==signature and 0<now-old[0]<=MAX_GAP and 0<report-old[2]<=MAX_GAP
+        # A repeated state-machine timestamp is not a verification endpoint.
+        # It can only maintain a bounded candidate while all intervening
+        # successful controller samples agree. Credit only at a later report.
+        compatible=(old and signature==old[1] and 0<now-old[3]<=MAX_GAP
+                    and 0<now-old[0]<=REPORT_GAP and 0<=report-old[2]<=REPORT_GAP)
+        if compatible and report==old[2]:
+            self.anchor[key]=(old[0],signature,report,now)
+            return
         ack=row.get("temperature_guard",{}).get("last") or {}
         verified=(row.get("proposal")==row["setting"] or (
             ack.get("phase")=="ha_observed_not_device_confirmed" and ack.get("expected")==row["setting"]
             and ack.get("eco_target")==row["target"] and ack.get("eco_base")==row["base"]))
         if not compatible and not verified:
             return
-        previous=self.db.execute("SELECT stamp FROM eco_watermark WHERE room=?",(key,)).fetchone()
-        if previous and previous[0]>now:
+        if not -10<=now-report<=MAX_GAP:
             return
-        if compatible and previous and previous[0]==old[0]:
-            for day,seconds in split_days(old[0],now,zone):
-                self.db.execute("""INSERT INTO eco_daily VALUES(?,?,?)
-                    ON CONFLICT(room,day) DO UPDATE SET seconds=seconds+excluded.seconds""",
-                    (key,day,seconds))
-                row["eco_counted_s"]+=seconds
-        self.db.execute("INSERT OR REPLACE INTO eco_watermark VALUES(?,?)",(key,now))
-        self.anchor[key]=(now,signature,report)
+        if compatible:
+            row["eco_counted_s"]=self._credit("eco",key,old[0],now,zone)
+        self._mark("eco",key,now)
+        self.anchor[key]=(now,signature,report,now)
         row["eco_verified"]=True
 
-    def recent(self,key,today):
+    def recent(self,key,today,*,strategy=False):
+        prefix="eco_strategy" if strategy else "eco"
         first=(today-timedelta(days=6)).isoformat()
-        return dict(self.db.execute("""SELECT day,seconds FROM eco_daily
+        return dict(self.db.execute(f"""SELECT day,seconds FROM {prefix}_daily
             WHERE room=? AND day BETWEEN ? AND ? ORDER BY day DESC""",
             (key,first,today.isoformat())))
