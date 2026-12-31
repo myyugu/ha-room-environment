@@ -189,7 +189,7 @@ class Manager:
             days={k:self.ledger.recent(k,today) for k in self.conf["rooms"]} if today else {}
             strategy_days={k:self.ledger.recent(k,today,strategy=True) for k in self.conf["rooms"]} if today else {}
             return dict(today=today.isoformat() if today else None,eco_days=days,eco_strategy_days=strategy_days,
-                        time_zone=str(self.zone) if self.zone else None,version="2.0.1",
+                        time_zone=str(self.zone) if self.zone else None,version="2.0.2",
                         changes=self.db.execute("SELECT * FROM changes ORDER BY rowid DESC LIMIT 20").fetchall(),
                         inflight=list(self.inflight.values()),**self.conf,unit=self.unit,defaults={**DEFAULT,**profiles.NEW},rows=dict(self.rows),devices=self.devices,
                         error=self.error,last=self.last)
@@ -1149,7 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if (self.client_address[0]!=ALLOWED or self.path!="/configure"
-                or self.headers.get("X-Room-UI")!="2.0.1"
+                or self.headers.get("X-Room-UI")!="2.0.2"
                 or self.headers.get_content_type()!="application/json"):
             return self.reply(403,{})
         try:

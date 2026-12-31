@@ -73,7 +73,7 @@ const POLL=15000, TIMEOUT=25000;
 let reading,writing,epoch=0,retryTimer,incompatible=false;
 const mismatch=T("版本不匹配，已禁用写入。请核对应用与卡片版本并刷新。");
 async function request(path,msg,controller=new AbortController()){
-  const options=msg?{method:"POST",headers:{"Content-Type":"application/json","X-Room-UI":"2.0.1"},
+  const options=msg?{method:"POST",headers:{"Content-Type":"application/json","X-Room-UI":"2.0.2"},
     body:JSON.stringify(msg)}:{cache:"no-store"};
   const timer=setTimeout(()=>controller.abort(),TIMEOUT);
   try{
@@ -91,7 +91,7 @@ function cancelRead(){
   reading=null;
 }
 function applyStatus(data){
-  incompatible=data?.version!=="2.0.1"||data?.schema!==2||typeof data?.defaults?.observe!=="boolean"||typeof data?.defaults?.power_coast!=="boolean"||typeof data?.defaults?.power_coast_verified!=="boolean"||!Array.isArray(data?.defaults?.plan);
+  incompatible=data?.version!=="2.0.2"||data?.schema!==2||typeof data?.defaults?.observe!=="boolean"||typeof data?.defaults?.power_coast!=="boolean"||typeof data?.defaults?.power_coast_verified!=="boolean"||!Array.isArray(data?.defaults?.plan);
   if(incompatible)throw Error(mismatch);
   if(!data?.rooms||!data.rows||!Array.isArray(data.devices)||!Number.isInteger(data.rev))
     throw Error(T("应用返回的状态不完整"));
@@ -1078,7 +1078,7 @@ $("#report").onclick=()=>{
     recovery_active:!!r.recovery?.active
   }));
   const link=el("a");link.download="room-diagnostics.json";
-  link.href=URL.createObjectURL(new Blob([JSON.stringify({schema:2,version:"2.0.1",unit:scale(),rows},null,2)],{type:"application/json"}));
+  link.href=URL.createObjectURL(new Blob([JSON.stringify({schema:2,version:"2.0.2",unit:scale(),rows},null,2)],{type:"application/json"}));
   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
 };
 $("#showTemp").onclick=()=>showSeries("temp");

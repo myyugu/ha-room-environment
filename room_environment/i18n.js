@@ -116,7 +116,7 @@ const roomEnglish={
   "全屋": "Home",
   "趋势": "Trends",
   "更多": "More",
-  "家庭环境控制 · 2.0.1": "Room climate · 2.0.1",
+  "家庭环境控制 · 2.0.2": "Room climate · 2.0.2",
   "全屋环境": "Home climate",
   "HA 当地时间": "HA time",
   "等待首次采样": "Awaiting first sample",
