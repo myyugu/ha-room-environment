@@ -771,7 +771,9 @@ class Manager:
                 requested_mode=value if kind=="hvac_mode" else row["mode"]
                 if (actual["state"]!=row["mode"] or actual_value!=row[attr]
                         or (a.get("hvac_modes") is not None and requested_mode not in a["hvac_modes"])):
-                    if actual["state"]!=row["mode"]:
+                    if (actual["state"]!=row["mode"]
+                            or (kind=="temperature" and actual_value is None)
+                            or (a.get("hvac_modes") is not None and requested_mode not in a["hvac_modes"])):
                         row["eco_control_interrupted"]=True
                     row[label]="设备状态变化，跳过"
                     row["fan_delivery_issue" if kind=="fan_mode" else "delivery_issue"]=True
@@ -841,8 +843,11 @@ class Manager:
                 if kind=="fan_mode" and row.get("fan_feedback_issue"):
                     row[label]="风档反馈不一致 · 已请求 "+str(payload)
             except DispatchCancelled as exc:
-                # Revalidation cancelled control (not merely a rejected setpoint).
-                row["eco_control_interrupted"]=True
+                # A single temperature candidate may be isolated between PI
+                # evaluation and dispatch. Keep the strategy running if this
+                # specific guard is the only reason for cancellation.
+                if not (kind=="temperature" and str(exc)=="temperature_value_backoff_or_isolated"):
+                    row["eco_control_interrupted"]=True
                 row[label]=str(exc)
                 row["fan_delivery_issue" if kind=="fan_mode" else "delivery_issue"]=True
                 row.setdefault("requests",{})[kind]=dict(phase="cancelled",expected=value)
@@ -855,7 +860,16 @@ class Manager:
                                 with self.db:
                                     self._persist_safety(ac,ctl)
             except Exception as exc:
-                if isinstance(exc,(OSError,ConnectionError,TimeoutError,http.client.HTTPException)):
+                # api() preserves non-2xx HA responses as RuntimeError
+                # with an exact status string. Only an explicit rejection of
+                # a submitted setpoint/fan value (400/422) can be local; failed
+                # reads, authorization, missing entities, server/transport
+                # failures, or unclassified errors cannot establish continuity.
+                http_error=(re.fullmatch(r"HA HTTP ([0-9]{3})",str(exc))
+                            if isinstance(exc,RuntimeError) else None)
+                local_rejection=(stage=="调用" and http_error is not None
+                                 and int(http_error.group(1)) in (400,422))
+                if not local_rejection:
                     row["eco_control_interrupted"]=True
                 detail=str(exc) if re.fullmatch(r"HA HTTP [0-9]{3}",str(exc)) else type(exc).__name__
                 error=stage+"失败 · "+detail

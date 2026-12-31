@@ -1,5 +1,9 @@
 // UI strings only. Leave HA entity names, user input and JSON exports untouched.
 const roomEnglish={
+  "有记录房间 ":"Rooms with records ",
+  "有记录房间日 ":"Room-days with records ",
+  "部分缺测 · 已知累计下限":"Partial records · known lower bound",
+  "各房间时长相加；缺测和旧策略历史未知。房间日覆盖仅表示存在日记录，不保证全天采样。HA 回读验证是相对舒适设温参考，不是设备确认或实测省电量。":"Room times add up; gaps and older strategy runtime are unknown. Room-day coverage means a daily record exists, not uninterrupted sampling. HA readback is relative to the comfort reference, not physical confirmation or measured savings.",
   "今日节能策略运行时长":"Strategy runtime today",
   "节能策略运行时长":"Eco strategy runtime",
   "今日 HA 回读验证设温时长":"HA-verified setpoint time today",

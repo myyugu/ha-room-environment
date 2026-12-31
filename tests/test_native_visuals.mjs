@@ -29,3 +29,18 @@ test("the chart receives only the anchor entity and safe locale metadata",()=>{
   assert.equal(projected.auth,undefined);assert.equal(projected.callWS,undefined);assert.equal(projected.callService,undefined);
   assert.equal(visualHass(h,"sensor.unknown"),null);
 });
+
+test("actual bundled UI sums observed duration records without silently filling missing rooms or days",async()=>{
+  const {readFileSync}=await import("node:fs");
+  const {runInNewContext}=await import("node:vm");
+  const source=readFileSync(new URL("../room_environment/ui.js",import.meta.url),"utf8");
+  const coverage=runInNewContext(source+"\n;durationCoverage",{document:{}});
+  const normalize=x=>JSON.parse(JSON.stringify(x));
+  const snapshot={rooms:{r1:{},r2:{}},eco_strategy_days:{r1:{[days[0]]:60,[days[1]]:0}},eco_days:{r1:{[days[0]]:30},r2:{[days[0]]:0}}};
+  assert.deepEqual(normalize(coverage(snapshot,"eco_strategy_days",[days[0]])),{seconds:60,rooms:1,roomTotal:2,known:1,expected:2});
+  assert.deepEqual(normalize(coverage(snapshot,"eco_strategy_days",days)),{seconds:60,rooms:1,roomTotal:2,known:2,expected:14});
+  assert.equal(coverage(snapshot,"eco_strategy_days",[days[1]],["r1"]).seconds,0);
+  assert.equal(coverage(snapshot,"eco_strategy_days",[days[1]],["r2"]).seconds,null);
+  assert.deepEqual(normalize(coverage(snapshot,"eco_days",[days[0]])),{seconds:30,rooms:2,roomTotal:2,known:2,expected:2});
+  assert.equal(coverage(snapshot,"eco_strategy_days",[days[2]]).seconds,null);
+});

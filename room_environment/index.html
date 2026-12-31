@@ -55,7 +55,7 @@
     <article><span data-icon="temp">平均室温</span><strong id="tempAvg">—</strong><small id="tempCount"></small></article>
     <article><span data-icon="drop">平均湿度</span><strong id="rhAvg">—</strong><small id="rhCount"></small></article>
     <article><span data-icon="rooms">已启用房间</span><strong id="counts">—</strong><small id="running"></small></article>
-    <article class="ecoKpi"><span data-icon="leaf">今日节能策略运行时长</span><strong id="todayEco">—</strong><small>各房间时长相加</small><small class="verifiedLabel">今日 HA 回读验证设温时长</small><strong id="todayVerified">—</strong></article>
+    <article class="ecoKpi"><span data-icon="leaf">今日节能策略运行时长</span><strong id="todayEco">—</strong><small id="todayCoverage"></small><small class="verifiedLabel">今日 HA 回读验证设温时长</small><strong id="todayVerified">—</strong><small id="todayVerifiedCoverage"></small></article>
   </div>
   <div class="layout">
     <section class="panel statusPanel">
@@ -113,7 +113,7 @@
       <strong id="weekTotal">—</strong>
       <div id="bars"></div><div id="nativeBars" hidden aria-hidden="true"></div>
       <small id="weekInfo"></small>
-      <h3>HA 回读验证设温时长</h3><strong id="verifiedWeekTotal">—</strong><div id="verifiedDays"></div><small>各房间时长相加；缺测和旧策略历史未知。HA 回读验证是相对舒适设温参考，不是设备确认或实测省电量。</small>
+      <h3>HA 回读验证设温时长</h3><strong id="verifiedWeekTotal">—</strong><small id="verifiedWeekInfo"></small><div id="verifiedDays"></div><small>各房间时长相加；缺测和旧策略历史未知。房间日覆盖仅表示存在日记录，不保证全天采样。HA 回读验证是相对舒适设温参考，不是设备确认或实测省电量。</small>
     </section>
     <section class="panel" id="logs">
       <div class="line"><h2 id="logTitle">最近决策</h2><button id="download" data-icon="export">导出日志</button></div>

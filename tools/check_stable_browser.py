@@ -10,10 +10,13 @@ import profiles
 m=Manager(":memory:",lambda *_: (_ for _ in ()).throw(RuntimeError("no HA")))
 m.zone=timezone.utc;m.last=int(time.time());m.error=""
 m.conf.update(paused=True,rooms={"r1":{**DEFAULT,**profiles.NEW,"name":"示例书房","ac":"climate.fake","temp":"sensor.fake"}})
+m.conf["rooms"]["r2"]={**m.conf["rooms"]["r1"],"name":"示例空房","ac":"climate.fake2","temp":"sensor.fake2"}
 m.rows={"r1":dict(time=m.last,mode="heat",temp=21.2,target=20,setting=17,observe=True,status="paused",unit="°C",regulating=False,fan_target="low",fan="auto",fan_guard={"phase":"mismatch"},fan_feedback_issue=True,fan_reason="风档反馈不一致 · 等待120秒重发")}
 today=__import__("datetime").datetime.fromtimestamp(m.last,timezone.utc).date().isoformat()
+yesterday=(__import__("datetime").date.fromisoformat(today)-__import__("datetime").timedelta(days=1)).isoformat()
 m.db.execute("INSERT INTO eco_strategy_daily VALUES(?,?,?)",("r1",today,5400))
 m.db.execute("INSERT INTO eco_daily VALUES(?,?,?)",("r1",today,1800))
+m.db.execute("INSERT INTO eco_strategy_daily VALUES(?,?,?)",("r2",yesterday,0))
 st=m.public();m.db.close()
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -50,12 +53,20 @@ with sync_playwright() as pw:
         p.locator("#todayEco").wait_for(state="visible")
         assert "01:30" in p.locator("#todayEco").inner_text()
         assert "00:30" in p.locator("#todayVerified").inner_text()
+        partial="Partial records" if lang=="en" else "部分缺测"
+        for selector in ("#todayCoverage","#todayVerifiedCoverage"):
+            assert "1 / 2" in p.locator(selector).inner_text() and partial in p.locator(selector).inner_text()
+        assert "2 / 14" in p.locator("#weekInfo").inner_text() and partial in p.locator("#weekInfo").inner_text()
+        assert "1 / 14" in p.locator("#verifiedWeekInfo").inner_text() and partial in p.locator("#verifiedWeekInfo").inner_text()
+        assert p.locator("#bars .bar").nth(5).inner_text().splitlines()[0]=="0:00"
+        assert p.locator("#bars .bar").nth(4).inner_text().splitlines()[0]=="—"
         assert p.locator("#verifiedDays span").count()==7
         assert p.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),"overview overflow"
         p.screenshot(path=str(out/f"duration-overview-{width}-{lang}.png"))
         p.locator('.nav a[href="#trends"]').click()
         p.locator("#download").wait_for(state="visible")
         assert p.locator("#verifiedWeekTotal").is_visible()
+        assert "1 / 7" in p.locator("#weekInfo").inner_text() and partial in p.locator("#weekInfo").inner_text()
         assert p.locator("#verifiedDays span").count()==7
         assert p.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),"trends overflow"
         with p.expect_download() as download:
@@ -64,6 +75,10 @@ with sync_playwright() as pw:
         assert exported["eco_strategy_days"][today]==5400 and exported["eco_ha_verified_days"][today]==1800
         assert exported["rows"]
         p.screenshot(path=str(out/f"duration-trends-{width}-{lang}.png"))
+        p.locator("#roomPick").select_option("r2")
+        p.wait_for_function("document.querySelector('#weekInfo').innerText.includes('1 / 7')")
+        assert p.locator("#bars .bar").nth(5).inner_text().splitlines()[0]=="0:00"
+        assert p.locator("#bars .bar").nth(6).inner_text().splitlines()[0]=="—"
         p.locator('.nav a[href="#more"]').click()
         label="HA 回读验证设温时长" if lang=="zh" else "HA-verified setpoint duration"
         p.locator("#more").get_by_text(label,exact=True).wait_for(state="visible")

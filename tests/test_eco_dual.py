@@ -141,3 +141,126 @@ class CycleInterruptionTests(unittest.TestCase):
         self.assertEqual(m.rows["r1"]["eco_counted_s"],0)
         cycle(140)
         self.assertEqual(m.rows["r1"]["eco_strategy_counted_s"],60)
+
+class LegacySchemaTests(unittest.TestCase):
+    def test_old_schema_only_upgrade_is_additive_and_idempotent(self):
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE eco_daily(room TEXT NOT NULL,day TEXT NOT NULL,seconds INTEGER NOT NULL,PRIMARY KEY(room,day));
+            CREATE TABLE eco_watermark(room TEXT PRIMARY KEY,stamp INTEGER NOT NULL);""")
+        db.execute("INSERT INTO eco_daily VALUES('r1',?,123)",(T0.date().isoformat(),))
+        db.execute("INSERT INTO eco_watermark VALUES('r1',?)",(START-60,))
+        self.assertEqual({name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
+                         {"eco_daily","eco_watermark"})
+        for _ in range(2):
+            ledger=Ledger(db)
+            self.assertEqual(ledger.recent("r1",T0.date()),{T0.date().isoformat():123})
+            self.assertEqual(ledger.recent("r1",T0.date(),strategy=True),{})
+            self.assertEqual(db.execute("SELECT stamp FROM eco_watermark").fetchone(),(START-60,))
+            self.assertEqual(db.execute("SELECT * FROM eco_strategy_watermark").fetchall(),[])
+        ledger.observe("r1",sample(),UTC)
+        self.assertEqual(ledger.recent("r1",T0.date()),{T0.date().isoformat():123})
+        self.assertEqual(ledger.recent("r1",T0.date(),strategy=True),{})
+
+class DispatchInterruptionTests(unittest.TestCase):
+    def test_actual_api_wrapping_and_local_failure_classification(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        from server import api
+        from test_b5_guards import AC
+        import os
+        for path,status,expected_interruption in [
+            ("states/"+AC,404,True),("states/"+AC,503,True),
+            ("states/"+AC,400,True),("services/climate/set_temperature",503,True),
+            ("services/climate/set_temperature",404,True),
+            ("services/climate/set_temperature",400,False),
+            ("services/climate/set_temperature",422,False),
+        ]:
+            with self.subTest(path=path,status=status):
+                class AwayHA(FakeHA):
+                    fault=False
+                    def call(self,requested,body=None,*,dispatch=None):
+                        if self.fault and requested==path:
+                            conn=Mock()
+                            conn.getresponse.return_value=SimpleNamespace(status=status)
+                            with patch("server.http.client.HTTPConnection",return_value=conn),patch.dict(os.environ,{"SUPERVISOR_TOKEN":"synthetic"}):
+                                return api(requested,body,dispatch=dispatch)
+                        out=super().call(requested,body,dispatch=dispatch)
+                        if requested=="states":
+                            out.append(dict(entity_id="binary_sensor.synthetic_presence",state="off",
+                                attributes={"device_class":"occupancy"},last_changed=self.iso(START-3600)))
+                        return out
+                h=AwayHA("heat",20)
+                f=Fixture(h,power_coast=False,eco=100,occupancy=["binary_sensor.synthetic_presence"])
+                m=f.manager;self.addCleanup(m.db.close)
+                send=m.send
+                def inject(c,ctl,row,zone,key,gen):
+                    # Force a legal proposal at the exact middle sample,
+                    # keeping the actual production send/api path intact.
+                    if h.fault: row["set_temperature"]=19
+                    return send(c,ctl,row,zone,key,gen)
+                m.send=inject
+                def cycle(seconds,fault=False):
+                    h.now=START+seconds;h.fault=fault
+                    with patch("server.time.time",return_value=h.now),patch("server.time.monotonic",return_value=seconds):
+                        m.cycle()
+                    return m.rows["r1"].copy()
+                cycle(0)
+                before=cycle(30)
+                self.assertEqual(before["eco_strategy_counted_s"],30)
+                failed=cycle(60,True)
+                self.assertTrue(failed["delivery_issue"],failed)
+                self.assertIn("HA HTTP "+str(status),failed["reason"])
+                self.assertEqual(bool(failed.get("eco_control_interrupted")),expected_interruption,failed)
+                self.assertEqual(failed["eco_strategy_counted_s"],0 if expected_interruption else 30)
+                recovered=cycle(80)
+                self.assertEqual(recovered["eco_strategy_counted_s"],0 if expected_interruption else 20)
+                self.assertEqual(recovered["eco_counted_s"],0)
+
+    def test_dispatch_local_backoff_race_and_safety_cancellation(self):
+        from test_b5_guards import AC
+        from guards import TemperatureGuard
+        for issue in ("isolated","opening","mode","invalid_setpoint"):
+            with self.subTest(issue=issue):
+                class AwayHA(FakeHA):
+                    fault=False
+                    def call(self,path,body=None,*,dispatch=None):
+                        result=super().call(path,body,dispatch=dispatch)
+                        if path=="states":
+                            result.append(dict(entity_id="binary_sensor.synthetic_presence",state="off",
+                                attributes={"device_class":"occupancy"},last_changed=self.iso(START-3600)))
+                            result.append(dict(entity_id="binary_sensor.synthetic_opening",state="off",
+                                attributes={"device_class":"opening"}))
+                        if self.fault and issue=="opening" and path=="states/binary_sensor.synthetic_opening":
+                            return dict(result,state="on")
+                        if self.fault and issue=="mode" and path=="states/"+AC:
+                            return dict(result,state="off")
+                        if self.fault and issue=="invalid_setpoint" and path=="states/"+AC:
+                            return dict(result,attributes=dict(result["attributes"],temperature=None))
+                        return result
+                h=AwayHA("heat",20)
+                f=Fixture(h,power_coast=False,eco=100,occupancy=["binary_sensor.synthetic_presence"],
+                          opening="binary_sensor.synthetic_opening")
+                m=f.manager;self.addCleanup(m.db.close)
+                send=m.send
+                def inject(c,ctl,row,zone,key,gen):
+                    if h.fault:
+                        row["set_temperature"]=19
+                        if issue=="isolated":
+                            with patch.object(TemperatureGuard,"permits",return_value=False):
+                                return send(c,ctl,row,zone,key,gen)
+                    return send(c,ctl,row,zone,key,gen)
+                m.send=inject
+                def cycle(seconds,fault=False):
+                    h.now=START+seconds;h.fault=fault
+                    with patch("server.time.time",return_value=h.now),patch("server.time.monotonic",return_value=seconds):
+                        m.cycle()
+                    return m.rows["r1"].copy()
+                cycle(0);self.assertEqual(cycle(30)["eco_strategy_counted_s"],30)
+                failed=cycle(60,True)
+                self.assertTrue(failed["delivery_issue"],failed)
+                local=issue=="isolated"
+                self.assertEqual(bool(failed.get("eco_control_interrupted")),not local,failed)
+                self.assertEqual(failed["eco_strategy_counted_s"],30 if local else 0)
+                if local:self.assertEqual(failed["reason"],"temperature_value_backoff_or_isolated")
+                self.assertEqual(cycle(80)["eco_strategy_counted_s"],20 if local else 0)
