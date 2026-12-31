@@ -568,3 +568,20 @@ button:enabled:hover,a:hover,.source:hover{color:#38536E;background:var(--soft)}
 #empty.panel{padding:var(--pad);text-align:left}
 #empty.panel p,#empty.panel button{margin:8px 0}
 @media(max-width:600px){#importRooms{width:100%;justify-content:center}.matchDevice select{font-size:1rem}}
+
+#verifiedDays{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;font-size:.735rem;margin-bottom:12px;overflow-wrap:anywhere}
+#energy h3{font-size:.9rem;margin:12px 0 0}
+#todayVerified{color:var(--ink);font-weight:600}
+
+.ecoKpi #todayVerified{font-size:1.04rem;line-height:1.3}
+.ecoKpi .verifiedLabel{padding-top:5px}
+@media(max-width:760px){
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kpis .ecoKpi{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto auto auto;gap:5px 12px;border-top:1px solid var(--line);padding-top:10px;align-items:start}
+  .ecoKpi>span{grid-area:1/1;align-self:start}
+  .ecoKpi #todayEco{grid-area:2/1;white-space:nowrap}
+  .ecoKpi #todayCoverage{grid-area:3/1}
+  .ecoKpi #todayVerifiedCoverage{grid-area:3/2}
+  .ecoKpi .verifiedLabel{grid-area:1/2;font-size:.72rem!important;padding:0}
+  .ecoKpi #todayVerified{grid-area:2/2;font-size:1.25rem;white-space:nowrap}
+}

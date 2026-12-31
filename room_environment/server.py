@@ -187,8 +187,9 @@ class Manager:
         with self.lock:
             today=datetime.fromtimestamp(time.time(),self.zone).date() if self.zone else None
             days={k:self.ledger.recent(k,today) for k in self.conf["rooms"]} if today else {}
-            return dict(today=today.isoformat() if today else None,eco_days=days,
-                        time_zone=str(self.zone) if self.zone else None,version="2.0.1",
+            strategy_days={k:self.ledger.recent(k,today,strategy=True) for k in self.conf["rooms"]} if today else {}
+            return dict(today=today.isoformat() if today else None,eco_days=days,eco_strategy_days=strategy_days,
+                        time_zone=str(self.zone) if self.zone else None,version="2.0.2",
                         changes=self.db.execute("SELECT * FROM changes ORDER BY rowid DESC LIMIT 20").fetchall(),
                         inflight=list(self.inflight.values()),**self.conf,unit=self.unit,defaults={**DEFAULT,**profiles.NEW},rows=dict(self.rows),devices=self.devices,
                         error=self.error,last=self.last)
@@ -750,6 +751,7 @@ class Manager:
                 continue
             with self.lock:
                 if not self._allowed(key,c,generation):
+                    row["eco_control_interrupted"]=True
                     row[label]="暂停或配置变化，取消"
                     row["fan_delivery_issue" if kind=="fan_mode" else "delivery_issue"]=True
                     continue
@@ -769,6 +771,10 @@ class Manager:
                 requested_mode=value if kind=="hvac_mode" else row["mode"]
                 if (actual["state"]!=row["mode"] or actual_value!=row[attr]
                         or (a.get("hvac_modes") is not None and requested_mode not in a["hvac_modes"])):
+                    if (actual["state"]!=row["mode"]
+                            or (kind=="temperature" and actual_value is None)
+                            or (a.get("hvac_modes") is not None and requested_mode not in a["hvac_modes"])):
+                        row["eco_control_interrupted"]=True
                     row[label]="设备状态变化，跳过"
                     row["fan_delivery_issue" if kind=="fan_mode" else "delivery_issue"]=True
                     continue
@@ -837,6 +843,11 @@ class Manager:
                 if kind=="fan_mode" and row.get("fan_feedback_issue"):
                     row[label]="风档反馈不一致 · 已请求 "+str(payload)
             except DispatchCancelled as exc:
+                # A single temperature candidate may be isolated between PI
+                # evaluation and dispatch. Keep the strategy running if this
+                # specific guard is the only reason for cancellation.
+                if not (kind=="temperature" and str(exc)=="temperature_value_backoff_or_isolated"):
+                    row["eco_control_interrupted"]=True
                 row[label]=str(exc)
                 row["fan_delivery_issue" if kind=="fan_mode" else "delivery_issue"]=True
                 row.setdefault("requests",{})[kind]=dict(phase="cancelled",expected=value)
@@ -849,6 +860,17 @@ class Manager:
                                 with self.db:
                                     self._persist_safety(ac,ctl)
             except Exception as exc:
+                # api() preserves non-2xx HA responses as RuntimeError
+                # with an exact status string. Only an explicit rejection of
+                # a submitted setpoint/fan value (400/422) can be local; failed
+                # reads, authorization, missing entities, server/transport
+                # failures, or unclassified errors cannot establish continuity.
+                http_error=(re.fullmatch(r"HA HTTP ([0-9]{3})",str(exc))
+                            if isinstance(exc,RuntimeError) else None)
+                local_rejection=(stage=="调用" and http_error is not None
+                                 and int(http_error.group(1)) in (400,422))
+                if not local_rejection:
+                    row["eco_control_interrupted"]=True
                 detail=str(exc) if re.fullmatch(r"HA HTTP [0-9]{3}",str(exc)) else type(exc).__name__
                 error=stage+"失败 · "+detail
                 row[label]=error
@@ -978,7 +1000,8 @@ class Manager:
                     return
                 with self.db:
                     if current and not self.error and self.last==row["time"]:
-                        self.ledger.observe(key,row,zone)
+                        self.ledger.observe(key,row,zone,binding=(ac,c.get("_temperature_identity"),
+                            c["temp"],c.get("rh"),c.get("outdoor"),c.get("opening"),tuple(sorted(sources(c)))))
                     else:
                         self.ledger.forget(key)
                     self.db.execute("INSERT INTO log VALUES(?,?,?)",
@@ -1021,7 +1044,7 @@ class Manager:
             mono=time.monotonic()
         except Exception:
             with self.lock:
-                self.ledger.anchor.clear()
+                self.ledger.clear()
                 for key,cfg in self.conf["rooms"].items():
                     ctl=self.controllers.setdefault(key,Room())
                     self._revoke_power(cfg["ac"],ctl,"ha_sampling_connection_failed")
@@ -1030,7 +1053,7 @@ class Manager:
         jobs=[]
         with self.lock:
             if rev!=self.conf["rev"] or self.stop.is_set():
-                self.ledger.anchor.clear()
+                self.ledger.clear()
                 return
             self.devices=devices
             self.ownership=ownership
@@ -1078,6 +1101,7 @@ class Manager:
             except Exception as exc:
                 print("cycle",type(exc).__name__,flush=True)
                 with self.lock:
+                    self.ledger.clear()
                     for key,cfg in self.conf["rooms"].items():
                         self._revoke_power(cfg["ac"],self.controllers.setdefault(key,Room()),
                                            "ha_cycle_interrupted")
@@ -1125,7 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if (self.client_address[0]!=ALLOWED or self.path!="/configure"
-                or self.headers.get("X-Room-UI")!="2.0.1"
+                or self.headers.get("X-Room-UI")!="2.0.2"
                 or self.headers.get_content_type()!="application/json"):
             return self.reply(403,{})
         try:

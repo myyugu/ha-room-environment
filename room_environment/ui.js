@@ -1,4 +1,16 @@
 "use strict";
+// Sum only retained records. A missing room/day is unknown, not zero.
+// Record coverage is not a claim of uninterrupted sampling.
+function durationCoverage(snapshot,field,dates,keys=Object.keys(snapshot.rooms||{})){
+  let known=0,sum=0;const covered=new Set();
+  for(const key of keys)for(const date of dates){
+    const seconds=date?snapshot[field]?.[key]?.[date]:null;
+    if(!Number.isInteger(seconds)||seconds<0)continue;
+    sum+=seconds;known++;covered.add(key);
+  }
+  return {seconds:known?sum:null,rooms:covered.size,roomTotal:keys.length,
+    known,expected:keys.length*dates.length};
+}
 function mountRoomEnvironment({root=document, transport=fetch, routeLocation=location, routeHistory=history,
   native=false, visuals, teardown=new AbortController()}={}){
 const $=s=>root.querySelector(s), $$=s=>root.querySelectorAll(s);
@@ -61,7 +73,7 @@ const POLL=15000, TIMEOUT=25000;
 let reading,writing,epoch=0,retryTimer,incompatible=false;
 const mismatch=T("版本不匹配，已禁用写入。请核对应用与卡片版本并刷新。");
 async function request(path,msg,controller=new AbortController()){
-  const options=msg?{method:"POST",headers:{"Content-Type":"application/json","X-Room-UI":"2.0.1"},
+  const options=msg?{method:"POST",headers:{"Content-Type":"application/json","X-Room-UI":"2.0.2"},
     body:JSON.stringify(msg)}:{cache:"no-store"};
   const timer=setTimeout(()=>controller.abort(),TIMEOUT);
   try{
@@ -79,7 +91,7 @@ function cancelRead(){
   reading=null;
 }
 function applyStatus(data){
-  incompatible=data?.version!=="2.0.1"||data?.schema!==2||typeof data?.defaults?.observe!=="boolean"||typeof data?.defaults?.power_coast!=="boolean"||typeof data?.defaults?.power_coast_verified!=="boolean"||!Array.isArray(data?.defaults?.plan);
+  incompatible=data?.version!=="2.0.2"||data?.schema!==2||typeof data?.defaults?.observe!=="boolean"||typeof data?.defaults?.power_coast!=="boolean"||typeof data?.defaults?.power_coast_verified!=="boolean"||!Array.isArray(data?.defaults?.plan);
   if(incompatible)throw Error(mismatch);
   if(!data?.rooms||!data.rows||!Array.isArray(data.devices)||!Number.isInteger(data.rev))
     throw Error(T("应用返回的状态不完整"));
@@ -180,8 +192,8 @@ function dayOf(day,offset){
   const date=Date.parse(day+"T00:00:00Z");
   return Number.isFinite(date)?new Date(date+offset*86400000).toISOString().slice(0,10):null;
 }
-function ecoSeconds(key){
-  const days=state.eco_days?.[key];
+function ecoSeconds(key,field="eco_strategy_days"){
+  const days=state[field]?.[key];
   return state.today&&days?days[state.today]??null:null;
 }
 function compact(seconds){
@@ -189,11 +201,14 @@ function compact(seconds){
   if(seconds>0&&seconds<60)return seconds+T(" 秒");
   return Math.floor(seconds/3600)+T(" 小时 ")+Math.floor(seconds%3600/60)+T(" 分");
 }
-function total(day){
-  const rooms=Object.keys(state.rooms);
-  if(!day||!rooms.length||rooms.some(key=>!state.eco_days?.[key]))return null;
-  const nums=rooms.map(key=>state.eco_days[key][day]).filter(Number.isFinite);
-  return nums.length?nums.reduce((a,b)=>a+b,0):null;
+function coverageText(info,weekly=false){
+  const coverage=T("有记录房间 ")+info.rooms+" / "+info.roomTotal+
+    (weekly?" · "+T("有记录房间日 ")+info.known+" / "+info.expected:"");
+  if(!info.known)return coverage+" · "+T("暂无可用记录");
+  return coverage+(info.known<info.expected?" · "+T("部分缺测 · 已知累计下限"):"");
+}
+function total(day,field="eco_strategy_days"){
+  return durationCoverage(state,field,[day]).seconds;
 }
 function metric(id,v,suffix){
   $(id).replaceChildren(el("span",v),el("em",suffix));
@@ -289,7 +304,8 @@ function control(){
   $("#sampleAt").textContent=T("采样 ")+clock(r.time);
   const metrics=[["temp",T("实测室温"),unit(r.temp,"°C")],["rooms",T("生效目标"),unit(r.target,"°C")],
     ["gear",T("空调回报设温"),unit(r.setting,"°C")],["drop",T("相对湿度"),unit(r.rh,"%")],
-    ["leaf",T("今日节电时长"),duration(ecoSeconds(activeKey))]];
+    ["leaf",T("今日节能策略运行时长"),duration(ecoSeconds(activeKey))],
+    ["leaf",T("今日 HA 回读验证设温时长"),duration(ecoSeconds(activeKey,"eco_days"))]];
   $("#current").replaceChildren(...metrics.map(([kind,label,v])=>{
     const box=el("div"),name=el("span",label);name.prepend(icon(kind));box.append(name,el("b",v));return box;
   }));
@@ -318,7 +334,7 @@ function control(){
   if(hold)$("#sampleAt").textContent=T("暂停至 ")+clock(state.holds[activeKey],true);
   const signal=(T(r.signal)||T("未知"))+(r.inactive_min==null?"":" · "+r.inactive_min+T(" 分钟"));
 
-  const saving=r.eco_verified&&!inactive&&!stale()&&fresh(r.time)?T("已核验"):r.eco?T("已放宽目标"):r.protected?T("夜间保护"):"";
+  const saving=r.eco_verified&&!inactive&&!stale()&&fresh(r.time)?T("HA 回读验证"):r.eco?T("已放宽目标"):r.protected?T("夜间保护"):"";
   $("#diagnosticRows").replaceChildren(
     pair(T("本房采样"),clock(r.time)),pair(T("独立温度计"),sensorNote(r.sensors?.temp)),
     pair(T("相对湿度"),unit(r.rh,"%")+" · "+sensorNote(r.sensors?.rh)+(r.humidity_degraded?" · "+T("湿度补偿暂不可用，仅按温度调节"):"")),
@@ -334,21 +350,27 @@ function control(){
 function statistics(){
   const days=Array.from({length:7},(_,i)=>dayOf(state.today,i-6));
   const single=page==="trends"||page==="room";
-  const vals=days.map(day=>single?state.eco_days?.[activeKey]?.[day]??(day===state.today?ecoSeconds(activeKey):null):total(day)),known=vals.filter(Number.isFinite);
+  const keys=single?[activeKey]:Object.keys(state.rooms);
+  const daily=field=>days.map(day=>durationCoverage(state,field,[day],keys).seconds);
+  const vals=daily("eco_strategy_days"),known=vals.filter(Number.isFinite);
+  const verified=daily("eco_days"),verifiedKnown=verified.filter(Number.isFinite);
+  $("#verifiedWeekTotal").textContent=verifiedKnown.length?compact(verifiedKnown.reduce((a,b)=>a+b,0)):"—";
   const peak=Math.max(1,...known);
   $("#weekTotal").textContent=known.length?compact(known.reduce((a,b)=>a+b,0)):"—";
-  $("#weekInfo").textContent=known.length?(single?state.rooms[activeKey].name:T("各房间时长相加"))+T(" · 有记录 ")+known.length+T(" 天"):T("暂无可用记录");
-  $("#energy small:last-child").textContent=single?T("按 HA 日期统计本房间已核验策略时长，缺测不补算。不是实测省电量。"):T("按 HA 日期汇总已核验策略时长，缺测不补算。不是实测省电量。");
+  $("#weekInfo").textContent=coverageText(durationCoverage(state,"eco_strategy_days",days,keys),true);
+  $("#verifiedWeekInfo").textContent=coverageText(durationCoverage(state,"eco_days",days,keys),true);
+  $("#energy small:last-child").textContent=T("各房间时长相加；缺测和旧策略历史未知。房间日覆盖仅表示存在日记录，不保证全天采样。HA 回读验证是相对舒适设温参考，不是设备确认或实测省电量。");
   const bars=days.map((day,i)=>{
     const bar=el("div",null,"bar"),s=vals[i],label=day?day.slice(5).replace("-","/"):"—";
     const fill=el("i");fill.style.height=(s==null?0:100*s/peak)+"%";
     const track=el("div");track.append(fill);
-    bar.title=label+" · "+duration(s);
+    bar.title=label+" · "+T("节能策略运行时长")+" "+duration(s)+" · "+coverageText(durationCoverage(state,"eco_strategy_days",[day],keys))+" · "+T("HA 回读验证设温时长")+" "+duration(verified[i])+" · "+coverageText(durationCoverage(state,"eco_days",[day],keys));
     bar.append(el("span",s==null?"—":Math.floor(s/3600)+":"+String(Math.floor(s%3600/60)).padStart(2,"0")),
       track,el("span",day&&i===6?T("今天"):label));
     return bar;
   });
   $("#bars").replaceChildren(...bars);
+  $("#verifiedDays").replaceChildren(...days.map((day,i)=>{const item=el("span",(day?day.slice(5).replace("-","/"):"—")+" · "+compact(verified[i]));item.title=coverageText(durationCoverage(state,"eco_days",[day],keys));return item;}));
   const sampleKey=single?activeKey:activeKey||Object.keys(state.rooms)[0];
   visuals?.bars(days,vals,state.rooms[sampleKey]?.temp);
 }
@@ -537,8 +559,11 @@ function render(){
   metric("#counts",enabled," / "+keys.length);
   averages(keys,"temp","temp","°C");averages(keys,"rh","rh","%");
   const seconds=total(state.today);
-  metric("#todayEco",seconds==null?"—":duration(seconds).slice(0,-3),T(" 时 : 分"));
+  metric("#todayEco",duration(seconds),"");
   $("#todayEco").title=duration(seconds);
+  $("#todayVerified").textContent=duration(total(state.today,"eco_days"));
+  $("#todayCoverage").textContent=coverageText(durationCoverage(state,"eco_strategy_days",[state.today]));
+  $("#todayVerifiedCoverage").textContent=coverageText(durationCoverage(state,"eco_days",[state.today]));
   notice("#inflight",(state.inflight||[]).map(f=>
     (state.rooms[f.room]?.name||T("房间"))+" · "+(f.kind==="fan_mode"?T("调风"):T("调温"))+" "+(f.kind==="fan_mode"?f.value:unit(f.value,"°C"))+
     T(" 请求已发出，等待 HA 响应。暂停后该指令仍可能生效。")).join(" "));
@@ -1014,7 +1039,7 @@ function historyView(){
 }
 $("#download").onclick=()=>{
   const link=el("a");link.download="room-log.json";
-  link.href=URL.createObjectURL(new Blob([JSON.stringify(logRows)],{type:"application/json"}));
+  link.href=URL.createObjectURL(new Blob([JSON.stringify({schema:"room-log/dual-duration-v1",time_zone:state.time_zone,eco_strategy_days:state.eco_strategy_days?.[activeKey]??{},eco_ha_verified_days:state.eco_days?.[activeKey]??{},notes:{eco_strategy_counted_s:"Strategy runtime; missing history is unknown.",eco_counted_s:"HA-verified reduced-demand setpoint vs same-state comfort reference; not physical confirmation or measured energy."},rows:logRows})],{type:"application/json"}));
   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
 };
 
@@ -1053,7 +1078,7 @@ $("#report").onclick=()=>{
     recovery_active:!!r.recovery?.active
   }));
   const link=el("a");link.download="room-diagnostics.json";
-  link.href=URL.createObjectURL(new Blob([JSON.stringify({schema:2,version:"2.0.1",unit:scale(),rows},null,2)],{type:"application/json"}));
+  link.href=URL.createObjectURL(new Blob([JSON.stringify({schema:2,version:"2.0.2",unit:scale(),rows},null,2)],{type:"application/json"}));
   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
 };
 $("#showTemp").onclick=()=>showSeries("temp");

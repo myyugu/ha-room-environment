@@ -89,7 +89,7 @@ class Accuracy(unittest.TestCase):
     def test_savings_counterfactual_idle_and_restart(self):
         db=sqlite3.connect(":memory:");ledger=eco.Ledger(db)
         t=int(T0.timestamp())
-        row=dict(time=t,observe=False,status="active",regulating=True,eco=True,eco_effective=True,base=20,target=18,
+        row=dict(time=t,observe=False,status="active",regulating=True,eco=True,eco_effective=True,comfort_reference=20,base=20,target=18,
                  presence="off",protected=False,mode="heat",hvac_action="idle",setting=18,temp=18,proposal=18,requires_rh=False,temperature_reported=t)
         ledger.observe("r1",row,timezone.utc);self.assertTrue(row["eco_verified"])
         row["time"]+=60;row["temperature_reported"]=row["time"];ledger.observe("r1",row,timezone.utc);self.assertEqual(row["eco_counted_s"],60)
@@ -100,7 +100,7 @@ class Accuracy(unittest.TestCase):
     def test_savings_requires_distinct_fresh_climate_reports(self):
         db=sqlite3.connect(":memory:");ledger=eco.Ledger(db)
         t=int(T0.timestamp())
-        row=dict(time=t,observe=False,status="active",regulating=True,eco=True,eco_effective=True,base=20,target=18,
+        row=dict(time=t,observe=False,status="active",regulating=True,eco=True,eco_effective=True,comfort_reference=20,base=20,target=18,
                  presence="off",protected=False,mode="heat",hvac_action="idle",setting=18,temp=18,proposal=18,
                  requires_rh=False,temperature_reported=t)
         ledger.observe("r1",row,timezone.utc)
